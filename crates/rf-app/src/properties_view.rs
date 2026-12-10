@@ -1069,7 +1069,10 @@ impl PropsView {
         let owner = Self::hwnd(window);
         let (tx, rx) = futures::channel::oneshot::channel();
         rf_win::sta::run(move |_| {
+            #[cfg(windows)]
             let _ = rf_win::shell::open_with_dialog(windows::Win32::Foundation::HWND(owner as *mut _), &p);
+            #[cfg(not(windows))]
+            let _ = rf_win::shell::open_with_dialog(owner, &p);
             let _ = tx.send(rf_win::fileinfo::opens_with(&p));
         });
         cx.spawn(async move |this, cx| {
@@ -1090,7 +1093,11 @@ impl PropsView {
         let owner = Self::hwnd(window);
         let (tx, rx) = futures::channel::oneshot::channel();
         rf_win::sta::run(move |_| {
-            let _ = tx.send(rf_win::folder_custom::pick_icon(windows::Win32::Foundation::HWND(owner as *mut _), &start.0, start.1));
+            #[cfg(windows)]
+            let res = rf_win::folder_custom::pick_icon(windows::Win32::Foundation::HWND(owner as *mut _), &start.0, start.1);
+            #[cfg(not(windows))]
+            let res = rf_win::folder_custom::pick_icon(owner, &start.0, start.1);
+            let _ = tx.send(res);
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Some((file, index))) = rx.await {
@@ -2063,9 +2070,12 @@ fn walk(dir: &Path, cancel: &AtomicBool) -> Vec<PathBuf> {
             let p = e.path();
             if ft.is_dir() {
                 // a junction is a directory with a reparse point
-                use std::os::windows::fs::MetadataExt;
-                if e.metadata().is_ok_and(|m| m.file_attributes() & 0x400 != 0) {
-                    continue;
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if e.metadata().is_ok_and(|m| m.file_attributes() & 0x400 != 0) {
+                        continue;
+                    }
                 }
                 stack.push(p.clone());
             }

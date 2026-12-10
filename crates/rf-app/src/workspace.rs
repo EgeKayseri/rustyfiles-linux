@@ -12,6 +12,8 @@ use gpui_kit::*;
 use rf_core::{Location, format};
 
 use crate::actions::*;
+#[cfg(target_os = "linux")]
+use crate::gpui_windows;
 use crate::folder_view::{FolderEvent, FolderView, ViewMode};
 use crate::image_cache::ImageCache;
 use crate::preview::Preview;
@@ -312,6 +314,7 @@ impl MainPlacement {
         // placement cannot be read then (every closed window logged "failed to get window placement: Invalid window handle"),
         // and the one kept while the window was alive is the one to save (issue 1380).
         // SAFETY: IsWindow only asks whether the handle still names a window.
+        #[cfg(windows)]
         if Workspace::hwnd(window).is_some_and(|h| !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(windows::Win32::Foundation::HWND(h as _))) }.as_bool()) {
             return None;
         }
@@ -4073,9 +4076,12 @@ impl Workspace {
     /// Right-click on a sidebar folder/drive: the Explorer menu (eject, properties, format…)
     /// plus open in new tab/window and pin/unpin.
     fn sidebar_menu(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
         let shift = unsafe {
             windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) < 0
         };
+        #[cfg(not(windows))]
+        let shift = false;
         self.sidebar_menu_at(path, shift, window.mouse_position(), window, cx);
     }
 
@@ -4095,11 +4101,17 @@ impl Workspace {
             };
             let p2 = path.clone();
             rf_win::sta::run(move |owner| {
-                let mut pt = windows::Win32::Foundation::POINT::default();
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                }
-                match rf_win::ctxmenu::show_for_one(owner, &p2, (pt.x, pt.y), true, &extra) {
+                #[cfg(windows)]
+                let pos = {
+                    let mut pt = windows::Win32::Foundation::POINT::default();
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+                    }
+                    (pt.x, pt.y)
+                };
+                #[cfg(not(windows))]
+                let pos = (0, 0);
+                match rf_win::ctxmenu::show_for_one(owner, &p2, pos, true, &extra) {
                     Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL)) => crate::ctx_menu::open_terminal(p2.clone()),
                     Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL_ADMIN)) => crate::ctx_menu::open_terminal_admin(p2.clone()),
                     Ok(_) => {}
@@ -7469,6 +7481,7 @@ pub fn edit_in_text_editor(paths: Vec<PathBuf>, editor: String) {
 
 /// VS Code's `code` launcher as the PATH has it (`code.cmd`, `code.exe`, `code.bat`, in that order within each folder): only the PATH's
 /// absolute folders, never the current folder.
+#[cfg(windows)]
 fn code_on_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).filter(|d| d.is_absolute()).find_map(|d| ["code.cmd", "code.exe", "code.bat"].iter().map(|n| d.join(n)).find(|p| p.is_file()))
@@ -7478,8 +7491,6 @@ fn code_on_path() -> Option<PathBuf> {
 /// Opens `dir` in the user's editor (`ide` path, else VS Code's `code` launcher).
 pub fn open_in_ide(dir: PathBuf, ide: String) {
     std::thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let r = if ide.is_empty() {
             // "automatic": the first of the editors we know that is installed (`rf_win::editors`; looked for here, on this thread)
             match rf_win::editors::installed().first() {
@@ -7488,10 +7499,13 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
                 // folder as an argument: `cmd /c code .` run inside the folder found a `code.cmd` or `code.exe` IN that folder first (cmd
                 // searches the current folder before the PATH), so opening a downloaded folder could run a program it carried
                 // (reported privately).
+                #[cfg(windows)]
                 None => match code_on_path() {
                     Some(code) => std::process::Command::new(code).arg(&dir).creation_flags(CREATE_NO_WINDOW).spawn(),
                     None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no editor found and no `code` on the PATH")),
                 },
+                #[cfg(not(windows))]
+                None => std::process::Command::new("code").arg(&dir).spawn(),
             }
         } else {
             std::process::Command::new(&ide).arg(&dir).spawn()
@@ -7528,19 +7542,24 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
         return;
     }
     // dragged with the right button: asked first, as File Explorer asks (discussion 528)
+    #[cfg(windows)]
     if gpui_windows::dnd_hint::right_button() {
         ask_drop(sources, dest, Box::new(after), cx);
         return;
     }
+    #[cfg(windows)]
     let (ctrl, shift, alt) = unsafe {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
         (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0, GetAsyncKeyState(VK_MENU.0 as i32) < 0)
     };
+    #[cfg(not(windows))]
+    let (ctrl, shift, alt) = (false, false, false);
     drop_with_keys(sources, dest, ctrl, shift, alt, after, cx);
 }
 
 /// What a right-button drop asks for, File Explorer's choices: Copy here, Move here, Create shortcuts here, Cancel. The menu opens
 /// where the items were let go; the source's allowed effects are kept for the choice (a copy-only source cannot be moved).
+#[cfg(windows)]
 fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(&mut App)>, cx: &mut App) {
     use crate::fluent_menu::{self, MenuIcon};
     let allowed = gpui_windows::dnd_hint::allowed();
@@ -7572,6 +7591,7 @@ fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(&mut App
 }
 
 /// The window under the pointer and the pointer's place in it (window coordinates).
+#[cfg(windows)]
 fn window_under_cursor(cx: &mut App) -> Option<(AnyWindowHandle, Point<Pixels>)> {
     let mut p = windows::Win32::Foundation::POINT::default();
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
@@ -7819,10 +7839,16 @@ mod archiver_drop_tests {
         std::fs::create_dir_all(&new).unwrap();
         std::fs::write(old.join("big.bin"), b"x").unwrap();
         let two_days = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 3600);
+        #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
             // (a folder opens only with FILE_FLAG_BACKUP_SEMANTICS; FILE_WRITE_ATTRIBUTES is what setting its time needs)
             std::fs::OpenOptions::new().access_mode(0x100).custom_flags(0x0200_0000).open(&old).unwrap().set_modified(two_days).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = two_days;
+            return;
         }
         super::sweep_old_drops(&temp);
         assert!(!old.exists(), "the old drop is gone");

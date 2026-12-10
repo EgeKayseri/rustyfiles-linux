@@ -122,12 +122,16 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// This process's CPU priority below normal: a long conversion gives way to what the user is doing.
+#[cfg(windows)]
 fn lower_priority() {
     use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass};
     unsafe {
         let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     }
 }
+
+#[cfg(not(windows))]
+fn lower_priority() {}
 
 /// The exe started as the helper: this program's own, unless a test names the real one.
 static HELPER_EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -155,22 +159,25 @@ fn parse_line(line: &str) -> Option<Line> {
 /// Converts one file in a helper. `progress(0..=1)` as it goes. `Ok(None)`: `cancel` was set, the helper was ended and its
 /// half-written file removed.
 pub fn convert_one(source: &Path, format: AudioFormat, options: &AudioOptions, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> anyhow::Result<Option<PathBuf>> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    #[cfg(windows)]
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // (a test names the built rustyfiles.exe: its own exe is the test harness)
     let exe = match HELPER_EXE.get() {
         Some(p) => p.clone(),
         None => std::env::current_exe()?,
     };
-    let mut child = Command::new(exe)
-        .arg(ARG)
+    let mut cmd = Command::new(exe);
+    cmd.arg(ARG)
         .args(encode_args(source, format, options))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()?;
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn()?;
     // (held until the end: closing it is how the helper learns that we are gone)
     let _stdin = child.stdin.take();
     let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("the helper has no output"))?;

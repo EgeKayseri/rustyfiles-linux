@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as L;
+#[cfg(target_os = "linux")]
+use crate::gpui_windows;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -444,6 +446,7 @@ pub fn current(window: &Window, cx: &App) -> Option<Entity<MenuView>> {
 }
 
 /// The screen rectangle of a window of ours (device px); `None` when it is gone.
+#[cfg(windows)]
 fn screen_rect(w: AnyWindowHandle, cx: &mut App) -> Option<rf_win::dock::layout::Rect> {
     let hwnd = w.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok()?;
     let mut r = windows::Win32::Foundation::RECT::default();
@@ -452,7 +455,13 @@ fn screen_rect(w: AnyWindowHandle, cx: &mut App) -> Option<rf_win::dock::layout:
     Some(rf_win::dock::layout::Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
 }
 
+#[cfg(not(windows))]
+fn screen_rect(_w: AnyWindowHandle, _cx: &mut App) -> Option<rf_win::dock::layout::Rect> {
+    None
+}
+
 /// Whether the window in front belongs to this process.
+#[cfg(windows)]
 fn front_is_ours() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     // SAFETY: plain reads.
@@ -466,6 +475,11 @@ fn front_is_ours() -> bool {
         GetWindowThreadProcessId(fg, Some(&mut pid));
         pid == windows::Win32::System::Threading::GetCurrentProcessId()
     }
+}
+
+#[cfg(not(windows))]
+fn front_is_ours() -> bool {
+    true
 }
 
 /// Watches an open pop-up menu from outside and puts it away when the usual way cannot (`geo::menu_orphaned`: a menu whose window

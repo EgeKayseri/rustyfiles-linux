@@ -8,6 +8,8 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
+#[cfg(target_os = "linux")]
+use crate::gpui_windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]

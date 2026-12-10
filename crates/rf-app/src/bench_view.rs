@@ -755,7 +755,10 @@ fn copy_picture(window: &Window, cx: &mut App) {
                 // also kept as a file next to the results, for attaching
                 let path = crate::bench::bench_dir().join("rustyfiles-speed-test.png");
                 let _ = std::fs::write(&path, &pic.png);
+                #[cfg(windows)]
                 let ok = owner.is_some_and(|h| rf_win::clipboard::set_image(windows::Win32::Foundation::HWND(h as *mut _), pic.width, pic.height, &pic.rgba, &pic.png).is_ok());
+                #[cfg(not(windows))]
+                let ok = rf_win::clipboard::set_image(owner.unwrap_or(0), pic.width, pic.height, &pic.rgba, &pic.png).is_ok();
                 note(if ok { t!("Sonuç kartı panoya kopyalandı") } else { t!("Panoya kopyalanamadı") }, cx);
             }
             Err(e) => {

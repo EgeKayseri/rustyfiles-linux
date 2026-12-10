@@ -19,6 +19,8 @@ use rf_core::transfer::{self as xfer, OpStats, Outcome, Pace, Stage};
 use rf_win::fileops::{self, ByteProgress, Tracker, Transfer};
 
 use crate::theme::{self, Palette};
+#[cfg(target_os = "linux")]
+use crate::gpui_windows;
 
 #[derive(Clone, PartialEq)]
 pub enum OpPhase {

@@ -39,6 +39,7 @@ pub fn mark(text: &str) {
 }
 
 /// (idle, kernel + user) CPU time of the whole machine, in 100 ns units.
+#[cfg(windows)]
 fn cpu_times() -> Option<(u64, u64)> {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::GetSystemTimes;
@@ -46,6 +47,11 @@ fn cpu_times() -> Option<(u64, u64)> {
     unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()? };
     let n = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
     Some((n(idle), n(kernel) + n(user)))
+}
+
+#[cfg(not(windows))]
+fn cpu_times() -> Option<(u64, u64)> {
+    None
 }
 
 /// How busy the whole machine was between two readings of `cpu_times`, in percent.
@@ -58,6 +64,7 @@ fn busy_percent(from: Option<(u64, u64)>) -> String {
 
 /// How this process was started: its priority class and whether Windows throttles it (the dialog is a process
 /// started by another program, which may be running at a lower class, and a throttled one runs on slow cores).
+#[cfg(windows)]
 pub fn process_facts(what: &str) {
     if !on() {
         return;
@@ -76,6 +83,9 @@ pub fn process_facts(what: &str) {
         ));
     }
 }
+
+#[cfg(not(windows))]
+pub fn process_facts(_what: &str) {}
 
 /// What the pane has done for the current target.
 #[derive(Default)]

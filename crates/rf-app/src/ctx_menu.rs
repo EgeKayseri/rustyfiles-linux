@@ -11,7 +11,9 @@ use gpui_kit::*;
 use rf_core::{Location, SortDir, SortKey};
 use rf_win::ctxmenu::{MenuOutcome, ShellItem, ShellTarget};
 use rf_win::fileops::Transfer;
+#[cfg(windows)]
 use windows::Win32::Foundation::POINT;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::fluent_menu::{self, Item, Menu, MenuIcon, Pending, Quick, Sub};
@@ -116,12 +118,18 @@ fn start_menu_job(target: ShellTarget, own: Vec<String>, send_to: bool, pkg_item
     MenuJob { first, later }
 }
 
+#[cfg(windows)]
 fn cursor() -> (i32, i32) {
     let mut pt = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut pt);
     }
     (pt.x, pt.y)
+}
+
+#[cfg(not(windows))]
+fn cursor() -> (i32, i32) {
+    (0, 0)
 }
 
 impl FolderView {
@@ -135,10 +143,13 @@ impl FolderView {
             }
             return;
         }
+        #[cfg(windows)]
         let shift = unsafe {
             use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
             GetKeyState(VK_SHIFT.0 as i32) < 0
         };
+        #[cfg(not(windows))]
+        let shift = false;
         // Shift held: our menu with every command (issue 833: the settings promised that, and Shift opened Windows' classic menu
         // instead), or the classic menu by Settings › Menu › "Shift+right-click opens Windows' classic menu"; always, by the other setting
         let menu_set = &cx.global::<crate::settings::Settings>().menu;
@@ -2849,6 +2860,7 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
     .detach();
 }
 
+#[cfg(windows)]
 pub(crate) fn shift_down() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
     WITH_OPTIONS.with(|w| w.get()) || unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 }
@@ -2866,6 +2878,11 @@ pub(crate) fn with_options<R>(f: impl FnOnce() -> R) -> R {
     let r = f();
     WITH_OPTIONS.with(|w| w.set(false));
     r
+}
+
+#[cfg(not(windows))]
+pub(crate) fn shift_down() -> bool {
+    WITH_OPTIONS.with(|w| w.get())
 }
 
 impl FolderView {

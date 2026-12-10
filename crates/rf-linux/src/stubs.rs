@@ -211,6 +211,7 @@ pub mod ctxmenu {
         Rename,
         Invoked(String),
         Custom(u32),
+        OpenLocation(PathBuf),
     }
 
     #[derive(Clone)]
@@ -281,7 +282,18 @@ pub mod default_fm {
     }
 }
 
-pub mod desktop {}
+pub mod desktop {
+    pub mod cover {
+        pub fn is_cover(_hwnd: isize) -> bool { false }
+    }
+    pub mod regnotify {
+        use std::sync::Arc;
+        pub struct RegWatch;
+        pub fn watch_keys_with(_keys: &[&'static str], _subtree: bool, _on_change: Arc<dyn Fn(&'static str) + Send + Sync>) -> RegWatch {
+            RegWatch
+        }
+    }
+}
 
 pub mod dialog_reg {
     pub const CLASSES: &str = "";
@@ -310,8 +322,12 @@ pub mod dnd {
             .is_some_and(|(a, b)| a.dev() == b.dev());
         if same_dev { Transfer::Move } else { Transfer::Copy }
     }
-    pub fn drag_out(_owner: isize, _ui_thread: u32, _paths: &[PathBuf]) -> anyhow::Result<()> { Ok(()) }
-    pub fn drag_out_copy_only(_owner: isize, _ui_thread: u32, _paths: &[PathBuf]) -> anyhow::Result<()> { Ok(()) }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct DropEffect(pub u32);
+    pub fn drag_asked() {}
+    pub fn our_drag_running() -> bool { false }
+    pub fn drag_out(_owner: isize, _ui_thread: u32, _paths: &[PathBuf]) -> anyhow::Result<DropEffect> { Ok(DropEffect(0)) }
+    pub fn drag_out_copy_only(_owner: isize, _ui_thread: u32, _paths: &[PathBuf]) -> anyhow::Result<DropEffect> { Ok(DropEffect(0)) }
     pub fn is_invalid_drop(sources: &[PathBuf], dest: &Path) -> bool {
         if sources.is_empty() {
             return true;
@@ -332,6 +348,26 @@ pub mod dnd {
 }
 
 pub mod dock {
+    pub fn foreground_root() -> isize { 0 }
+
+    pub mod island {
+        use super::layout::Rect;
+        pub fn make_island(_hwnd: isize) -> anyhow::Result<()> { Ok(()) }
+        pub fn make_popup(_hwnd: isize) -> anyhow::Result<()> { Ok(()) }
+        pub fn place(_hwnd: isize, _r: Rect) -> bool { false }
+        pub fn raise(_hwnd: isize) {}
+        pub fn is_above(_above: isize, _below: isize) -> bool { false }
+        pub fn set_visible(_hwnd: isize, _visible: bool) {}
+        pub fn rect(_hwnd: isize) -> Option<Rect> { None }
+    }
+
+    pub mod startlist {
+        use std::cmp::Ordering;
+        pub fn compare(a: &str, b: &str, _turkish: bool) -> Ordering {
+            a.to_lowercase().cmp(&b.to_lowercase())
+        }
+    }
+
     pub mod layout {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
         #[serde(rename_all = "lowercase")]
@@ -357,9 +393,12 @@ pub mod dock {
         pub fn monitor_of_window(_hwnd: isize) -> Option<isize> { None }
     }
     pub mod panel {
+        use super::layout::Rect;
         pub fn any_button_down() -> bool { false }
         pub fn cursor() -> Option<(i32, i32)> { None }
         pub fn menu_orphaned(_outside: bool, _front_is_ours: bool, _ms: u64) -> bool { false }
+        pub fn show_at(_hwnd: isize, _r: Rect) -> bool { false }
+        pub fn hide(_hwnd: isize) {}
     }
     pub mod preview {
         pub fn set_size(_scale: f32) {}
@@ -504,9 +543,13 @@ pub mod indexer {
     pub fn running() -> bool { false }
     pub fn search(_query: &str, _under: &Path, _include_hidden: bool, _max: usize) -> Option<Vec<PathBuf>> { None }
     pub fn search_ranked(_query: &str, _under: &Path, _include_hidden: bool, _max: usize, _rank: &(dyn Fn(&str) -> Option<i32> + Sync)) -> Option<Vec<(i32, PathBuf)>> { None }
+    pub fn release_drive(_letter: char) -> usize { 0 }
 }
 
-pub mod inputlang {}
+pub mod inputlang {
+    pub const SETTINGS_ARG: &str = "--ime-settings";
+    pub fn settings_helper_main(_args: &[String]) -> i32 { 0 }
+}
 
 pub mod internet_shortcut {
     use std::path::Path;
@@ -544,6 +587,7 @@ pub mod keys {
     pub fn shift_down() -> bool { false }
     pub fn ctrl_down() -> bool { false }
     pub fn alt_down() -> bool { false }
+    pub fn left_button_down() -> bool { false }
     pub fn shifted_char(_vk: u16) -> Option<String> { None }
 }
 
@@ -712,6 +756,7 @@ pub mod preview_host {
     pub fn show_gen(_epoch: u64, _hwnd: isize, _path: &Path, _rect: [i32; 4], _colors: &Colors) -> bool { false }
     pub fn reposition(_rect: [i32; 4]) {}
     pub fn hide() {}
+    pub fn release_paths(_paths: &[std::path::PathBuf], _limit: std::time::Duration) -> bool { true }
     pub fn detach_for_hide() {}
     pub fn detach_from(_hwnd: isize) {}
     pub fn set_media_events(_cb: impl Fn(MediaEvent) + Send + 'static) {}
@@ -1008,6 +1053,7 @@ pub mod shellfolder {
         pub fs_path: Option<PathBuf>,
         pub size: Option<u64>,
         pub modified_ms: Option<i64>,
+        pub created_ms: Option<i64>,
     }
     pub fn is_namespace_name(_s: &str) -> bool { false }
     pub fn browsable(_s: &str) -> Option<Place> { None }
@@ -1057,6 +1103,7 @@ pub mod shortcut {
     pub fn details(_path: &Path) -> anyhow::Result<Details> { Ok(Details::default()) }
     pub fn save(_path: &Path, _d: &Details) -> anyhow::Result<()> { Ok(()) }
     pub fn hotkey_text(_hotkey: u16) -> String { String::new() }
+    pub fn is_access_denied(_err: &anyhow::Error) -> bool { false }
 }
 
 pub mod signature {
@@ -1083,6 +1130,7 @@ pub mod snip {}
 
 pub mod sound {
     pub fn notify() {}
+    pub fn error() {}
 }
 
 pub mod startup {}
@@ -1104,6 +1152,10 @@ pub mod switcher {
         pub struct Win32Ops;
         impl ActivateOps for Win32Ops {}
         pub fn activate(_ops: &mut dyn ActivateOps, _hwnd: isize) -> Outcome { Outcome::Gone }
+    }
+    pub mod source {
+        use std::path::PathBuf;
+        pub fn exe_of(_pid: u32) -> Option<PathBuf> { None }
     }
 }
 
@@ -1222,4 +1274,261 @@ pub mod wsearch {
     ) -> anyhow::Result<u64> {
         Ok(0)
     }
+}
+
+pub mod package {
+    use std::path::{Path, PathBuf};
+    pub fn full_name() -> Option<String> { None }
+    pub fn store_update_available() -> anyhow::Result<bool> { Ok(false) }
+    pub fn launch_path(exe: &Path) -> PathBuf { exe.to_path_buf() }
+    pub fn is_packaged() -> bool { false }
+}
+
+pub mod collate {
+    use std::cmp::Ordering;
+    pub fn compare_chars(a: char, b: char) -> Ordering { a.to_lowercase().cmp(b.to_lowercase()) }
+    pub fn compare_strs(a: &str, b: &str) -> Ordering { a.to_lowercase().cmp(&b.to_lowercase()) }
+}
+
+pub mod folder_procs {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+    pub fn lies_in(exe: &Path, dir: &Path) -> bool { exe.starts_with(dir) }
+    pub fn running_in(_dir: &Path) -> Vec<(u32, PathBuf)> { Vec::new() }
+    pub fn end_in(_dir: &Path, _wait: Duration) -> usize { 0 }
+}
+
+pub mod holders {
+    pub fn own_handles_on(_letter: char) -> Vec<String> { Vec::new() }
+    pub fn all_handles_on(_letter: char) -> (Vec<String>, Vec<String>) { (Vec::new(), Vec::new()) }
+}
+
+pub mod duplicates {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+    use crate::diskusage::DiskTree;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[repr(u8)]
+    pub enum Phase {
+        Sizes = 0,
+        Starts = 1,
+        Whole = 2,
+        Done = 3,
+    }
+
+    #[derive(Default)]
+    pub struct Progress {
+        phase: AtomicU8,
+        pub files_done: AtomicU64,
+        pub files_total: AtomicU64,
+        pub bytes_done: AtomicU64,
+        pub bytes_total: AtomicU64,
+    }
+    impl Progress {
+        pub fn phase(&self) -> Phase {
+            match self.phase.load(Ordering::Relaxed) {
+                0 => Phase::Sizes,
+                1 => Phase::Starts,
+                2 => Phase::Whole,
+                _ => Phase::Done,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Dup {
+        pub path: PathBuf,
+        pub modified: u64,
+        pub links: Vec<PathBuf>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Group {
+        pub size: u64,
+        pub files: Vec<Dup>,
+    }
+    impl Group {
+        pub fn wasted(&self) -> u64 {
+            let plain = self.files.iter().filter(|d| d.links.is_empty()).count() as u64;
+            let keep = if plain as usize == self.files.len() { 1 } else { 0 };
+            self.size * plain.saturating_sub(keep)
+        }
+    }
+
+    #[derive(Debug, Default, Clone)]
+    pub struct Outcome {
+        pub groups: Vec<Group>,
+        pub skipped: u32,
+        pub cancelled: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Candidate {
+        pub path: PathBuf,
+        pub size: u64,
+    }
+
+    pub struct DupScan {
+        progress: Arc<Progress>,
+        outcome: Option<Outcome>,
+    }
+    impl DupScan {
+        pub fn start(_tree: Arc<DiskTree>, _under: u32, _min: u64) -> DupScan {
+            let progress = Arc::new(Progress::default());
+            progress.phase.store(Phase::Done as u8, Ordering::Relaxed);
+            DupScan { progress, outcome: Some(Outcome::default()) }
+        }
+        pub fn progress(&self) -> &Progress { &self.progress }
+        pub fn take(&self) -> Option<Outcome> { self.outcome.clone() }
+        pub fn cancel(&self) {}
+    }
+
+    pub fn unchanged(_path: &Path, _size: u64, _modified: u64) -> bool { false }
+    pub fn readers_for(_root: &Path) -> usize { 1 }
+}
+
+pub mod convert {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
+    use rf_convert::{PictureFormat, PictureOptions};
+
+    pub struct Outcome {
+        pub source: PathBuf,
+        pub result: anyhow::Result<PathBuf>,
+    }
+
+    pub fn picture(_source: &Path, _format: PictureFormat, _options: &PictureOptions) -> anyhow::Result<PathBuf> {
+        anyhow::bail!("picture conversion is not implemented on Linux yet")
+    }
+    pub fn pictures(
+        sources: &[PathBuf],
+        _format: PictureFormat,
+        _options: &PictureOptions,
+        _cancel: &AtomicBool,
+        _progress: &(dyn Fn(u32, u32, &str) + Sync),
+    ) -> Vec<Outcome> {
+        sources.iter().map(|s| Outcome {
+            source: s.clone(),
+            result: Err(anyhow::anyhow!("picture conversion is not implemented on Linux yet")),
+        }).collect()
+    }
+}
+
+pub mod convert_audio {
+    use std::path::{Path, PathBuf};
+    use rf_convert::{AudioFormat, AudioOptions};
+
+    pub fn convert_file(
+        _source: &Path,
+        _format: AudioFormat,
+        _options: &AudioOptions,
+        _on_dest: &dyn Fn(&Path),
+        _progress: &mut dyn FnMut(f32),
+        _cancel: &dyn Fn() -> bool,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        anyhow::bail!("audio conversion is not implemented on Linux yet")
+    }
+}
+
+pub mod convert_documents {
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+    use rf_convert::{PictureFormat, PictureOptions};
+    use crate::convert::Outcome;
+
+    pub struct PdfMade {
+        pub path: PathBuf,
+        pub skipped: Vec<(PathBuf, String)>,
+        pub pages: usize,
+    }
+
+    pub struct PagesOutcome {
+        pub source: PathBuf,
+        pub result: anyhow::Result<Vec<PathBuf>>,
+    }
+
+    pub fn pictures_to_pdf(
+        _sources: &[PathBuf],
+        _options: &PictureOptions,
+        _cancel: &AtomicBool,
+        _progress: &(dyn Fn(u32, u32, &str) + Sync),
+    ) -> anyhow::Result<Option<PdfMade>> {
+        anyhow::bail!("document conversion is not implemented on Linux yet")
+    }
+
+    pub fn pictures_to_pdfs(
+        sources: &[PathBuf],
+        _options: &PictureOptions,
+        _cancel: &AtomicBool,
+        _progress: &(dyn Fn(u32, u32, &str) + Sync),
+    ) -> Vec<Outcome> {
+        sources.iter().map(|s| Outcome {
+            source: s.clone(),
+            result: Err(anyhow::anyhow!("document conversion is not implemented on Linux yet")),
+        }).collect()
+    }
+
+    pub fn pdf_pages(
+        sources: &[PathBuf],
+        _format: PictureFormat,
+        _options: &PictureOptions,
+        _dpi: u32,
+        _cancel: &AtomicBool,
+        _progress: &(dyn Fn(u32, u32, &str) + Sync),
+    ) -> Vec<PagesOutcome> {
+        sources.iter().map(|s| PagesOutcome {
+            source: s.clone(),
+            result: Err(anyhow::anyhow!("PDF conversion is not implemented on Linux yet")),
+        }).collect()
+    }
+}
+
+pub mod convert_video {
+    pub fn encoders() -> rf_convert::Encoders { rf_convert::Encoders::default() }
+    pub fn encoders_cached() -> rf_convert::Encoders { rf_convert::Encoders::default() }
+    pub fn default_options() -> rf_convert::VideoOptions { rf_convert::VideoOptions::default() }
+}
+
+pub mod thumb_disk {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use crate::thumbs::Bgra;
+
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Key;
+    pub struct Store;
+
+    pub fn configure(_dir: Option<PathBuf>, _enabled: bool, _limit_mb: u64) {}
+    pub fn store() -> Option<Arc<Store>> { None }
+    pub fn usage() -> Option<(u64, u64)> { None }
+    pub fn clear_async(_dir: Option<PathBuf>) {}
+    pub fn key_for(_path: &Path, _px: u32, _fit: u32, _kind: u8) -> Option<(Arc<Store>, Key)> { None }
+    pub fn get_safe(_store: &Store, _key: &Key) -> Option<Bgra> { None }
+    pub fn put_safe(_store: &Store, _key: &Key, _b: &Bgra) {}
+}
+
+pub mod embedded_thumb {
+    use std::path::Path;
+    use crate::thumbs::Bgra;
+    pub fn set_enabled(_on: bool) {}
+    pub fn handles(_path: &Path) -> bool { false }
+    pub fn thumbnail(_path: &Path, _size: u32) -> Option<Bgra> { None }
+}
+
+pub mod tr {
+    pub fn set_translator(_f: fn(&'static str) -> &'static str) {}
+    pub fn tr(text: &'static str) -> &'static str { text }
+}
+
+pub mod wt_profiles {
+    use crate::thumbs::Bgra;
+    #[derive(Clone)]
+    pub struct Profile {
+        pub name: String,
+        pub id: String,
+        pub icon: Option<Bgra>,
+    }
+    pub fn profiles(_px: u32) -> Vec<Profile> { Vec::new() }
 }

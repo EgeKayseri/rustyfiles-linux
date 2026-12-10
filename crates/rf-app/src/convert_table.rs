@@ -69,8 +69,10 @@ fn read_reply(text: &str) -> anyhow::Result<Vec<PathBuf>> {
 
 /// `source` converted to `format` by a helper process. `Ok(None)` when `cancel` was raised (the helper is ended).
 pub fn convert_file(source: &Path, format: TableFormat, options: &TableOptions, cancel: &AtomicBool) -> anyhow::Result<Option<Vec<PathBuf>>> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    #[cfg(windows)]
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg(ARG).arg(source).arg(format.ext());
@@ -80,7 +82,10 @@ pub fn convert_file(source: &Path, format: TableFormat, options: &TableOptions, 
     if options.compact_json {
         cmd.arg("--compact");
     }
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn()?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn()?;
     // (read on a thread: a workbook of many sheets prints more than a pipe holds, and the helper would wait for us)
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no pipe"))?;
     let reader = std::thread::spawn(move || {

@@ -9,9 +9,14 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use rf_win::ctxmenu::MenuOutcome;
 use rf_win::fileops::{self, Transfer};
+#[cfg(windows)]
 use windows::Win32::Foundation::POINT;
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+#[cfg(target_os = "linux")]
+use crate::gpui_windows;
 
 use crate::folder_view::FolderView;
 use rf_win::ctxmenu::ExtraItem;
@@ -1303,16 +1308,25 @@ impl FolderView {
         self.native_menu = true;
         cx.notify();
         // Read Shift here: the shell thread has its own input state.
+        #[cfg(windows)]
         let extended = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+        #[cfg(not(windows))]
+        let extended = false;
         rf_win::sta::run(move |owner| {
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-            }
+            #[cfg(windows)]
+            let pos = {
+                let mut pt = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut pt);
+                }
+                (pt.x, pt.y)
+            };
+            #[cfg(not(windows))]
+            let pos = (0, 0);
             let r = if background {
-                rf_win::ctxmenu::show_for_background(owner, &dir, (pt.x, pt.y), extended, &extra)
+                rf_win::ctxmenu::show_for_background(owner, &dir, pos, extended, &extra)
             } else {
-                rf_win::ctxmenu::show_for_items(owner, &items, (pt.x, pt.y), extended, &extra)
+                rf_win::ctxmenu::show_for_items(owner, &items, pos, extended, &extra)
             };
             let r = r.unwrap_or_else(|e| {
                 log::warn!("context menu: {e:#}");
@@ -1453,10 +1467,14 @@ impl FolderView {
 /// [`drag_paths_out`] for items of an FTP server: downloaded on a thread of their own into a temp folder first, then dragged as real
 /// files that may only be copied.
 fn drag_ftp_items_out(items: Vec<(String, bool)>) {
-    let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-    unsafe {
+    #[cfg(windows)]
+    let ui_thread = unsafe {
+        let tid = windows::Win32::System::Threading::GetCurrentThreadId();
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-    }
+        tid
+    };
+    #[cfg(not(windows))]
+    let ui_thread = 0u32;
     std::thread::spawn(move || {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let dest = crate::archive_view::temp_root().join(format!("ftp-{stamp:x}"));
@@ -1523,10 +1541,14 @@ fn paste_as_file(what: Pasted, dir: PathBuf, view: WeakEntity<FolderView>, cx: &
 }
 
 pub(crate) fn drag_archive_items_out(items: Vec<PathBuf>) {
-    let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-    unsafe {
+    #[cfg(windows)]
+    let ui_thread = unsafe {
+        let tid = windows::Win32::System::Threading::GetCurrentThreadId();
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-    }
+        tid
+    };
+    #[cfg(not(windows))]
+    let ui_thread = 0u32;
     std::thread::spawn(move || {
         let real = match crate::archive_view::extract_items(&items, &|| false, &mut |_| {}) {
             Ok(r) => r,
@@ -1549,10 +1571,14 @@ pub(crate) fn drag_paths_out(items: Vec<PathBuf>) {
         if items.is_empty() {
             return;
         }
-        let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-        unsafe {
+        #[cfg(windows)]
+        let ui_thread = unsafe {
+            let tid = windows::Win32::System::Threading::GetCurrentThreadId();
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-        }
+            tid
+        };
+        #[cfg(not(windows))]
+        let ui_thread = 0u32;
         rf_win::dnd::drag_asked();
         rf_win::sta::run_drag(move |owner| {
             if let Err(e) = rf_win::dnd::drag_out(owner, ui_thread, &items) {
@@ -1576,11 +1602,17 @@ impl FolderView {
             .collect();
         let (tx, rx) = oneshot::channel::<Option<u32>>();
         rf_win::sta::run(move |owner| {
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-            }
-            let _ = tx.send(rf_win::ctxmenu::show_simple(owner, (pt.x, pt.y), &items));
+            #[cfg(windows)]
+            let pos = {
+                let mut pt = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut pt);
+                }
+                (pt.x, pt.y)
+            };
+            #[cfg(not(windows))]
+            let pos = (0, 0);
+            let _ = tx.send(rf_win::ctxmenu::show_simple(owner, pos, &items));
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Some(id)) = rx.await {
@@ -1604,11 +1636,17 @@ impl FolderView {
         items.push(ExtraItem { id: settings_id, label: t!("Ferry ayarları…").to_string(), enabled: true });
         let (tx, rx) = oneshot::channel::<Option<u32>>();
         rf_win::sta::run(move |owner| {
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-            }
-            let _ = tx.send(rf_win::ctxmenu::show_simple(owner, (pt.x, pt.y), &items));
+            #[cfg(windows)]
+            let pos = {
+                let mut pt = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut pt);
+                }
+                (pt.x, pt.y)
+            };
+            #[cfg(not(windows))]
+            let pos = (0, 0);
+            let _ = tx.send(rf_win::ctxmenu::show_simple(owner, pos, &items));
         });
         cx.spawn(async move |_, cx| {
             if let Ok(Some(id)) = rx.await {
@@ -1944,9 +1982,16 @@ pub(crate) fn drop_on_handler(target: PathBuf, files: Vec<PathBuf>, window: &mut
 }
 
 pub(crate) fn drop_on_program(program: PathBuf, files: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
-    let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 } || gpui_windows::dnd_hint::allowed() & gpui_windows::dnd_hint::MOVE == 0;
-    let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 };
+    #[cfg(windows)]
+    let (ctrl, shift) = {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+        (
+            unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 } || gpui_windows::dnd_hint::allowed() & gpui_windows::dnd_hint::MOVE == 0,
+            unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 },
+        )
+    };
+    #[cfg(not(windows))]
+    let (ctrl, shift) = (false, false);
     let window = window.window_handle();
     let (tx, rx) = futures::channel::oneshot::channel();
     // COM work must not queue behind the shell STA's own modal drag.

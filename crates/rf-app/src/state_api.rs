@@ -125,6 +125,7 @@ pub fn cli_main() -> i32 {
 
 /// Writes a line where the caller can read it: the redirected output when there is one (`rustyfiles --state > s.json`, a pipe into a
 /// script), else the console of the terminal that started it (a windowed program has none of its own).
+#[cfg(windows)]
 pub(crate) fn write_out(text: &str) {
     use std::io::Write;
     unsafe extern "system" {
@@ -145,4 +146,12 @@ pub(crate) fn write_out(text: &str) {
     {
         let _ = writeln!(con, "{text}");
     }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn write_out(text: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "{text}");
+    let _ = out.flush();
 }

@@ -223,13 +223,16 @@ fn make_files(dir: &Path, n: usize, report: &dyn Fn(f32)) -> std::io::Result<()>
 /// The "done" marker, hidden so it doesn't show in the listings.
 fn hide(p: &Path) -> std::io::Result<()> {
     std::fs::write(p, b"")?;
-    use std::os::windows::ffi::OsStrExt;
-    let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
-    unsafe {
-        let _ = windows::Win32::Storage::FileSystem::SetFileAttributesW(
-            windows::core::PCWSTR(w.as_ptr()),
-            windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN,
-        );
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+        unsafe {
+            let _ = windows::Win32::Storage::FileSystem::SetFileAttributesW(
+                windows::core::PCWSTR(w.as_ptr()),
+                windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN,
+            );
+        }
     }
     Ok(())
 }
@@ -325,6 +328,7 @@ pub fn delete_test_files() -> std::io::Result<()> {
     if d.exists() { std::fs::remove_dir_all(d) } else { Ok(()) }
 }
 
+#[cfg(windows)]
 fn free_space(p: &Path) -> u64 {
     use std::os::windows::ffi::OsStrExt;
     let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
@@ -333,6 +337,11 @@ fn free_space(p: &Path) -> u64 {
         let _ = windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(windows::core::PCWSTR(w.as_ptr()), Some(&mut free), None, None);
     }
     free
+}
+
+#[cfg(not(windows))]
+fn free_space(_p: &Path) -> u64 {
+    0
 }
 
 // ------------------------------------------------------------------ running

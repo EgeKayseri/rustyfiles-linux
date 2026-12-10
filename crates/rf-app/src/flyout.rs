@@ -13,6 +13,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::glass_watch::{self, PopupGlass};
+#[cfg(target_os = "linux")]
+use crate::gpui_windows;
 use crate::theme::Palette;
 
 /// Builds the flyout content on every frame (so it always shows the current state).

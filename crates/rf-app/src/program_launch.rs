@@ -1,12 +1,15 @@
 //! Shared Windows launch path for toolbar commands and file drops.
 
-use std::ffi::{OsStr, OsString};
+#[cfg(windows)]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Window};
 
 use crate::i18n::tx;
 
+#[cfg(windows)]
 pub(crate) fn split_arguments(text: &str) -> anyhow::Result<Vec<OsString>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -30,6 +33,31 @@ pub(crate) fn split_arguments(text: &str) -> anyhow::Result<Vec<OsString>> {
     }
 }
 
+#[cfg(not(windows))]
+pub(crate) fn split_arguments(text: &str) -> anyhow::Result<Vec<OsString>> {
+    anyhow::ensure!(!text.contains('\0'), "Invalid command arguments");
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in text.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    args.push(OsString::from(std::mem::take(&mut cur)));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        args.push(OsString::from(cur));
+    }
+    Ok(args)
+}
+
 /// One argument for [`launch`]: text the user wrote in the command, or a path rustyfiles put in (a selected file, the folder).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Arg {
@@ -41,6 +69,7 @@ pub(crate) enum Arg {
 /// The characters that would still end the quoted text or reach cmd's own parsing inside it are refused before this (`"`, `%`, `!`,
 /// `^`, `&`, `|`, `<`, `>`, line breaks). A path ending in a backslash (a drive root, `C:\`) gets a second one, so that a program
 /// cmd starts with it does not read `\"` as an escaped quote.
+#[cfg(windows)]
 fn quoted_for_cmd(path: &OsStr) -> OsString {
     let mut q = OsString::from("\"");
     q.push(path);
@@ -78,6 +107,7 @@ pub(crate) fn takes_drops(path: &Path) -> bool {
 /// Starts an executable or a batch script, or returns the directory a shortcut points to.
 /// Run off the UI thread. Paths are passed as individual arguments.
 pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt as _;
     let uses_paths = arguments.iter().any(|a| matches!(a, Arg::Path(_)));
     let (exe, existing, working_dir) = if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
@@ -116,6 +146,7 @@ pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathB
     command.args(existing);
     for a in arguments {
         match a {
+            #[cfg(windows)]
             Arg::Path(p) if to_cmd => {
                 command.raw_arg(quoted_for_cmd(&p));
             }

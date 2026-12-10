@@ -561,7 +561,10 @@ impl Preview {
             rf_win::preview_host::begin_show(owner);
             rf_win::sta::run_preview(move |_| rf_win::preview_host::media_play_from(owner, &media, None, from));
         } else if pl.started {
+            #[cfg(windows)]
             let rect = pl.rect.map(|r| windows::Win32::Foundation::RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] });
+            #[cfg(not(windows))]
+            let rect = pl.rect;
             rf_win::preview_host::begin_show(owner);
             rf_win::sta::run_preview(move |_| rf_win::preview_host::media_play(owner, &media, rect));
         } else {
@@ -616,7 +619,10 @@ impl Preview {
         let first = pl.rect.is_none();
         pl.rect = Some(r);
         let from = pl.resume_at.take().filter(|_| first);
+        #[cfg(windows)]
         let rect = windows::Win32::Foundation::RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] };
+        #[cfg(not(windows))]
+        let rect = r;
         if first {
             rf_win::preview_host::begin_show(owner);
         }
@@ -788,7 +794,10 @@ impl Preview {
             }
         };
         let dark = Palette::for_window(window).dark;
+        #[cfg(windows)]
         let rect = windows::Win32::Foundation::RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] };
+        #[cfg(not(windows))]
+        let rect = r;
         if same_file {
             rf_win::sta::run_preview(move |_| rf_win::preview_host::reposition(rect));
         } else {
@@ -1349,8 +1358,10 @@ pub(crate) fn group(n: u64) -> String {
 
 // ------------------------------------------------------------------ tooltips over the hosted preview
 
+#[cfg(windows)]
 static NEXT_TIP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+#[cfg(windows)]
 thread_local! {
     /// The tooltips on the screen that keep clear of the hosted preview (UI thread).
     static CLEAR_TIPS: std::cell::RefCell<ClearTips> = std::cell::RefCell::new(ClearTips::default());
@@ -1362,16 +1373,24 @@ thread_local! {
 /// WHY: a tooltip is drawn inside our window, and a PDF, an Office document or a video is drawn by Windows' preview handler in a
 /// window of its own that lies above ours: the toolbar's "Preview pane (Alt+P)" tooltip, which opens just above the pane, was half
 /// covered by the PDF in it (issue 1164; issue 293 is the same for the file list's hover card).
+#[cfg(windows)]
 pub fn clear_of_preview(tip: AnyView, cx: &mut App) -> AnyView {
     let id = NEXT_TIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     cx.new(|_| ClearTip { tip, id }).into()
 }
 
+#[cfg(not(windows))]
+pub fn clear_of_preview(tip: AnyView, _cx: &mut App) -> AnyView {
+    tip
+}
+
+#[cfg(windows)]
 struct ClearTip {
     tip: AnyView,
     id: u64,
 }
 
+#[cfg(windows)]
 impl Render for ClearTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let id = self.id;
@@ -1390,6 +1409,7 @@ impl Render for ClearTip {
     }
 }
 
+#[cfg(windows)]
 impl Drop for ClearTip {
     fn drop(&mut self) {
         let id = self.id;
@@ -1402,13 +1422,18 @@ impl Drop for ClearTip {
 ///
 /// WHY: gpui keeps the view of the last tooltip after hiding it (until the next one is built), so the view's going away comes too
 /// late to close the hole: a strip of the pane's own background stayed over the PDF where the tooltip had been (issue 1164).
+#[cfg(windows)]
 fn tips_frame(window: &Window, cx: &mut App) {
     let win = window.window_handle().window_id().as_u64();
     let Some(frame) = CLEAR_TIPS.with(|t| t.borrow_mut().frame(win)) else { return };
     cx.defer(move |_| with_tips(|t| t.sweep(win, frame)));
 }
 
+#[cfg(not(windows))]
+fn tips_frame(_window: &Window, _cx: &mut App) {}
+
 /// `bounds` (window coordinates) in screen pixels, the way [`Preview::place_host`] places the host.
+#[cfg(windows)]
 fn screen_rect(bounds: Bounds<Pixels>, window: &Window) -> windows::Win32::Foundation::RECT {
     let scale = window.scale_factor();
     let origin = window.bounds().origin;
@@ -1418,6 +1443,7 @@ fn screen_rect(bounds: Bounds<Pixels>, window: &Window) -> windows::Win32::Found
 }
 
 /// Changes the tooltips with `f`; the preview thread gets the holes when they changed.
+#[cfg(windows)]
 fn with_tips(f: impl FnOnce(&mut ClearTips)) {
     let Some(holes) = CLEAR_TIPS.with(|t| {
         let mut t = t.borrow_mut();
@@ -1433,6 +1459,7 @@ fn with_tips(f: impl FnOnce(&mut ClearTips)) {
 }
 
 /// The tooltips that keep clear of the hosted preview, and the frames of the windows they are in.
+#[cfg(windows)]
 #[derive(Default)]
 struct ClearTips {
     /// (tooltip, window, the window's frame it was last drawn in, its box in screen pixels)
@@ -1443,6 +1470,7 @@ struct ClearTips {
     sent: Vec<windows::Win32::Foundation::RECT>,
 }
 
+#[cfg(windows)]
 impl ClearTips {
     fn painted(&mut self, id: u64, win: u64, at: windows::Win32::Foundation::RECT) {
         let frame = self.frames.iter().find(|(w, _)| *w == win).map_or(0, |(_, f)| *f);
@@ -1482,7 +1510,7 @@ impl ClearTips {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod clear_tip_tests {
     use super::ClearTips;
     use windows::Win32::Foundation::RECT;

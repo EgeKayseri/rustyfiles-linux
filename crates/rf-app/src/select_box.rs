@@ -17,6 +17,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::glass_watch::{self, PopupGlass};
+#[cfg(target_os = "linux")]
+use crate::gpui_windows;
 use crate::liquid::{self, Glide};
 use crate::t;
 use crate::theme::{self, Palette};

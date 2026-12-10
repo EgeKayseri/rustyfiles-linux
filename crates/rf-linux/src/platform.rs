@@ -13,7 +13,7 @@ pub mod accent {
     pub const DEFAULT_ACCENT: u32 = 0x0078D4;
     static OVERRIDE: AtomicU32 = AtomicU32::new(u32::MAX);
 
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct AccentPalette {
         pub shades: [u32; 7],
     }
@@ -122,12 +122,19 @@ pub mod clipboard {
     use std::path::PathBuf;
     use crate::fileops::Transfer;
 
+    pub enum Content {
+        Png(Vec<u8>),
+        Rgba { w: u32, h: u32, rgba: Vec<u8> },
+        Text(String),
+    }
+
     pub fn clear(_owner: isize) -> anyhow::Result<()> { Ok(()) }
     pub fn sequence() -> u32 { 0 }
     pub fn set_files(_owner: isize, _paths: &[PathBuf], _kind: Transfer) -> anyhow::Result<()> { Ok(()) }
     pub fn has_files() -> bool { false }
     pub fn can_paste() -> bool { false }
     pub fn get_files(_owner: isize) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>> { Ok(None) }
+    pub fn get_content(_owner: isize) -> anyhow::Result<Option<Content>> { Ok(None) }
     pub fn set_image(_owner: isize, _w: u32, _h: u32, _rgba: &[u8], _png: &[u8]) -> anyhow::Result<()> { Ok(()) }
 }
 
@@ -228,6 +235,9 @@ pub mod diskusage {
         pub fn start(root: PathBuf) -> DiskScan {
             DiskScan { root, done: std::sync::atomic::AtomicBool::new(false) }
         }
+        pub fn start_with(root: PathBuf, _fast: impl FnOnce(&Path, &std::sync::atomic::AtomicBool, &Progress) -> Option<DiskTree> + Send + 'static) -> DiskScan {
+            Self::start(root)
+        }
         pub fn progress(&self) -> (u64, u64) { (0, 0) }
         pub fn take(&self) -> Option<DiskTree> {
             if !self.done.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -280,6 +290,7 @@ pub mod drives {
         pub free: u64,
         pub fs: String,
         pub external: bool,
+        pub no_media: bool,
     }
 
     impl Drive {
@@ -323,6 +334,7 @@ pub mod drives {
             free: 0,
             fs: String::new(),
             external: false,
+            no_media: false,
         }]
     }
 
@@ -383,6 +395,7 @@ pub mod editors {
     pub fn name_of(list: &[Editor], exe: &Path) -> Option<&'static str> {
         list.iter().find(|e| e.exe == exe).map(|e| e.name)
     }
+    pub fn registered_program(_name: &str, _exe: &str) -> Option<PathBuf> { None }
 }
 
 pub mod elf {
@@ -451,8 +464,8 @@ pub mod fastcopy {
         pub fn mismatched(&self) -> bool { self.src_dir != self.dst_dir }
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Resolve { Replace, Skip, KeepBoth }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Resolve { Replace, Skip, KeepBoth, As(String) }
 
     #[derive(Debug, Clone, Default)]
     pub struct Outcome {
@@ -511,6 +524,7 @@ pub mod fastrecycle {
     pub fn info_bytes(_size: u64, _deleted: u64, _original: &str) -> Vec<u8> { Vec::new() }
     pub fn bin_names(_item: &Path, _six: &str) -> (String, String) { (String::new(), String::new()) }
     pub fn recycle(paths: &[PathBuf], _tracker: &Arc<Tracker>) -> Vec<PathBuf> { paths.to_vec() }
+    pub fn bin_refuses_any(_paths: &[PathBuf]) -> bool { false }
 }
 
 pub mod fileactions {
@@ -627,6 +641,7 @@ pub mod fileops {
         pub ask: Option<Box<dyn Fn(&[crate::fastcopy::Conflict]) -> Option<Vec<crate::fastcopy::Resolve>> + Send + Sync>>,
         pub failures: Mutex<Vec<(i32, Option<PathBuf>)>>,
         pub in_use: Option<Box<dyn Fn(&[PathBuf], Held) -> bool + Send + Sync>>,
+        pub retitle: Option<Box<dyn Fn(String) + Send + Sync>>,
     }
 
     impl Tracker {
@@ -657,6 +672,7 @@ pub mod fileops {
                 ask: None,
                 failures: Mutex::new(Vec::new()),
                 in_use: None,
+                retitle: None,
             }
         }
     }
@@ -718,6 +734,9 @@ pub mod fileops {
         let p = unique_name(dir, name, "");
         std::fs::create_dir(&p)?;
         Ok(p)
+    }
+    pub fn new_folder_in_shell(_parsing: &str, _name: &str) -> anyhow::Result<bool> {
+        anyhow::bail!("shell folders are not implemented on Linux yet")
     }
     pub fn new_text_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
         let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
@@ -1016,6 +1035,10 @@ pub mod known {
             }
         }
 
+        pub fn this_pc_name(self) -> &'static str {
+            self.title()
+        }
+
         pub fn path(self) -> Option<PathBuf> {
             match self {
                 Self::Desktop => dirs::desktop_dir(),
@@ -1242,6 +1265,7 @@ pub mod look {
         pub fn process_running(_exe: &str) -> bool { false }
         pub fn in_top_strip(_p: (i32, i32), _width: i32, _strip: i32) -> bool { false }
         pub fn pointer_in_top_strip(_hwnd: isize, _strip: i32) -> bool { false }
+        pub fn raise_without_focus(_hwnd: isize) {}
     }
 
     pub mod decode {
@@ -1331,8 +1355,14 @@ pub mod openrules {
     }
 
     pub fn set(rules: Vec<OpenRule>) { *store().write() = Arc::new(rules); }
+    pub fn set_open_alone(_on: bool) {}
     pub fn rules() -> Arc<Vec<OpenRule>> { store().read().clone() }
     pub fn programs_for(_path: &Path) -> Vec<String> { Vec::new() }
+    pub fn open_many(files: Vec<std::path::PathBuf>) {
+        for f in files {
+            let _ = open(&f);
+        }
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Opened { Default, With(String) }
@@ -1544,6 +1574,10 @@ pub mod recycle {
     pub fn delete_by_keys(_keys: &[String]) -> anyhow::Result<()> { Ok(()) }
     pub fn empty(_confirm: bool) -> anyhow::Result<()> { Ok(()) }
     pub fn info() -> anyhow::Result<(u64, u64)> { Ok((0, 0)) }
+    pub fn drag_out(_owner: isize, _ui_thread: u32, _keys: &[String]) -> anyhow::Result<crate::dnd::DropEffect> {
+        Ok(crate::dnd::DropEffect(0))
+    }
+    pub fn drop_into(_owner: isize, _dir: &Path, _bin_paths: &[PathBuf]) -> anyhow::Result<()> { Ok(()) }
 }
 
 pub mod rotate {
@@ -1637,7 +1671,8 @@ pub mod shell {
     pub fn notify_updated(_dir: &Path) {}
     pub fn note_recent(_path: &Path) {}
     pub fn records_recent(_path: &Path) -> bool { false }
-    pub fn set_terminal(_program: &str) {}
+    pub fn set_terminal(_program: &str, _profile: &str) {}
+    pub fn is_windows_terminal(_program: &str) -> bool { false }
     pub fn open(_path: &Path) -> anyhow::Result<()> { anyhow::bail!("open not implemented on Linux yet") }
     pub fn open_with(_path: &Path) -> anyhow::Result<()> { anyhow::bail!("open_with not implemented on Linux yet") }
     pub fn open_with_dialog(_owner: isize, _path: &Path) -> anyhow::Result<()> {
@@ -1673,6 +1708,8 @@ pub mod single_instance {
     pub fn send_to(_app: &str, _message: &str) -> bool { false }
     pub fn serve(_on_message: impl Fn(String) + Send + Sync + 'static) {}
     pub fn serve_app(_app: &str, _on_message: impl Fn(String) + Send + Sync + 'static) {}
+    pub fn runs_elevated_elsewhere(_app: &str) -> bool { false }
+    pub fn notice(_title: &str, _text: &str) {}
 }
 
 pub mod sta {
@@ -1877,4 +1914,7 @@ pub mod window {
     pub fn is_above(_a: isize, _b: isize) -> Option<bool> { None }
     pub fn exists(_hwnd: isize) -> bool { false }
     pub fn foreground() -> isize { 0 }
+    pub fn set_cloaked(_hwnd: isize, _cloaked: bool) {}
+    pub fn set_click_through(_hwnd: isize) {}
+    pub fn rect_of(_hwnd: isize) -> Option<[i32; 4]> { None }
 }
