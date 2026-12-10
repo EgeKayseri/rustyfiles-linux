@@ -15,6 +15,7 @@ pub mod openrules;
 pub mod organize;
 pub mod panecompare;
 pub mod previewpane;
+pub mod freedesktop_trash;
 pub mod recycle_bin;
 pub mod propcols;
 pub mod rename;
