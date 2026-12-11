@@ -77,6 +77,8 @@ pub mod bench {
         pub timed_out: bool,
         pub changes: Vec<f64>,
         pub process: String,
+        #[serde(default, skip_serializing)]
+        pub pid: u32,
     }
 
     #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -123,6 +125,8 @@ pub mod bench {
         anyhow::bail!("not supported")
     }
     pub fn close_test_windows() -> usize { 0 }
+    pub fn end_process(_pid: u32, _exe: &Path) -> bool { false }
+    pub fn exe_version(_exe: &Path) -> Option<String> { None }
     pub fn measure_in_process<T>(f: impl FnOnce() -> T) -> (T, InProcess) {
         let t0 = std::time::Instant::now();
         let v = f();
@@ -474,6 +478,9 @@ pub mod ftp {
     pub fn is_ftp(p: &Path) -> bool {
         let s = p.to_string_lossy().to_ascii_lowercase();
         s.starts_with("ftp://") || s.starts_with("ftps://")
+    }
+    pub fn is_remote(p: &Path) -> bool {
+        is_ftp(p) || crate::sftp::is_sftp(p)
     }
     pub fn list(_url: &str) -> anyhow::Result<Vec<rf_core::Entry>> { anyhow::bail!("FTP not enabled yet") }
     pub fn download(_url: &str, _dest: &Path) -> anyhow::Result<()> { anyhow::bail!("FTP not enabled yet") }
@@ -1531,4 +1538,43 @@ pub mod wt_profiles {
         pub icon: Option<Bgra>,
     }
     pub fn profiles(_px: u32) -> Vec<Profile> { Vec::new() }
+}
+
+pub mod sftp {
+    use std::path::Path;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SftpUrl {
+        pub host: String,
+        pub port: u16,
+        pub user: Option<String>,
+        pub path: String,
+    }
+
+    pub fn is_sftp(p: &Path) -> bool {
+        p.to_str().is_some_and(|s| s.len() > 7 && s.as_bytes()[..7].eq_ignore_ascii_case(b"sftp://"))
+    }
+
+    impl SftpUrl {
+        pub fn parse(_s: &str) -> Option<SftpUrl> { None }
+        pub fn user_name(&self) -> String { self.user.clone().unwrap_or_default() }
+        pub fn target(&self) -> String { format!("{}@{}:{}", self.user_name(), self.host, self.port) }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Question {
+        UnknownKey { target: String, algorithm: String, fingerprint: String },
+        Password { target: String, wrong: bool, keys: bool },
+    }
+
+    impl Question {
+        pub fn encode(&self) -> String { String::new() }
+        pub fn decode(_error: &str) -> Option<Question> { None }
+    }
+
+    pub fn set_password(_target: &str, _password: String) {}
+    pub fn trust(_target: &str, _fingerprint: &str) -> std::io::Result<()> { Ok(()) }
+    pub fn list(_url: &str) -> std::io::Result<Vec<rf_core::Entry>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "SFTP is not implemented on Linux yet"))
+    }
 }

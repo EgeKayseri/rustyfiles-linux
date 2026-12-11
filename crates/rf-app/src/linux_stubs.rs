@@ -363,6 +363,7 @@ pub mod shell_view {
     pub fn copy_items(_cx: &mut gpui_kit::App, _items: Vec<rf_win::shellfolder::ShellChild>, _cut: bool) {}
     pub fn device_copy_pending() -> bool { false }
     pub fn read_only_notice(_cx: &mut gpui_kit::App) {}
+    pub fn sftp_read_only_notice(_cx: &mut gpui_kit::App) {}
 
     impl crate::folder_view::FolderView {
         pub fn show_shell_folder_menu(&mut self, _background: bool, _cx: &mut gpui_kit::Context<Self>) {}

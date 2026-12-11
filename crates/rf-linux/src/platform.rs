@@ -1739,6 +1739,7 @@ pub mod thumbs {
     pub enum Kind { Icon, Thumbnail, ThumbnailOnly }
 
     pub fn has_provider(_ext: &str) -> bool { false }
+    pub fn stand_in(_is_dir: bool, _ext: &str) -> PathBuf { PathBuf::new() }
     pub fn keep_gdiplus_alive() {}
     pub fn folder_has_own_icon(_attrs: u32) -> bool { false }
     pub fn has_unique_icon(_ext: &str) -> bool { false }
