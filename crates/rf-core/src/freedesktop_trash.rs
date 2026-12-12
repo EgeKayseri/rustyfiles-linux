@@ -156,20 +156,25 @@ pub fn deletion_date_to_unix_ms(text: &str) -> i64 {
 /// trash is ever silently overwritten. `exists` is asked, not the disk, so the
 /// naming itself is testable without a trash directory.
 pub fn unique_name(name: &str, exists: &dyn Fn(&str) -> bool) -> String {
-    if !exists(name) {
-        return name.to_string();
-    }
-    let path = Path::new(name);
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let mut n = 1u32;
+    let mut n = 0u32;
     loop {
-        let candidate = format!("{stem} {n}{ext}");
+        let candidate = numbered_name(name, n);
         if !exists(&candidate) {
             return candidate;
         }
         n += 1;
     }
+}
+
+/// The name itself for `n == 0`, then `report 1.txt`, `report 2.txt`, ...
+fn numbered_name(name: &str, n: u32) -> String {
+    if n == 0 {
+        return name.to_string();
+    }
+    let path = Path::new(name);
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    format!("{stem} {n}{ext}")
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -258,17 +263,40 @@ impl Trash {
         let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name"))?.to_string_lossy().into_owned();
         let files = self.files_dir();
         let info = self.info_dir();
-        // A stale `.trashinfo` with no file in `files/` must not be overwritten either.
-        let taken = |n: &str| files.join(n).exists() || info.join(format!("{n}.trashinfo")).exists();
-        let unique = unique_name(&name, &taken);
-        let dest = files.join(&unique);
-        move_path(path, &dest)?;
-        let info_path = info.join(format!("{unique}.trashinfo"));
+        // The specification has the `.trashinfo` created first, with O_EXCL:
+        // that both writes the record before the item moves and reserves the
+        // name, so two trashes of the same name at once cannot race for it —
+        // whoever loses the create takes the next numbered name. A stale file
+        // in `files/` with no info file is skipped the same way, never
+        // overwritten.
         let text = format_trashinfo(&original, &deletion_date_now());
-        if let Err(e) = std::fs::write(&info_path, text) {
-            // The file moved but its record did not: put it back rather than
-            // leaving an item in the trash no listing can explain.
-            let _ = move_path(&dest, path);
+        let mut n = 0u32;
+        let (unique, info_path) = loop {
+            let candidate = numbered_name(&name, n);
+            n += 1;
+            if std::fs::symlink_metadata(files.join(&candidate)).is_ok() {
+                continue;
+            }
+            let info_path = info.join(format!("{candidate}.trashinfo"));
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&info_path) {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    if let Err(e) = file.write_all(text.as_bytes()) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&info_path);
+                        return Err(e);
+                    }
+                    break (candidate, info_path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        let dest = files.join(&unique);
+        if let Err(e) = move_path(path, &dest) {
+            // The record was made but the item did not move: take the record
+            // back rather than leaving an info file no listing can explain.
+            let _ = std::fs::remove_file(&info_path);
             return Err(e);
         }
         Ok(dest)
@@ -411,16 +439,25 @@ fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
             copy_tree(from, to)?;
-            if from.is_dir() { std::fs::remove_dir_all(from) } else { std::fs::remove_file(from) }
+            // `symlink_metadata`, not `is_dir`: a link to a folder is removed
+            // as a link, never as the folder it points at.
+            let is_dir = std::fs::symlink_metadata(from).map(|m| m.is_dir()).unwrap_or(false);
+            if is_dir { std::fs::remove_dir_all(from) } else { std::fs::remove_file(from) }
         }
         Err(e) => Err(e),
     }
 }
 
-/// Copies a file, or a folder with everything under it, to `to`.
+/// Copies a file, or a folder with everything under it, to `to`. A symbolic
+/// link is copied as a link, pointing where it pointed: `is_dir` and
+/// `fs::copy` follow links, so without this a link trashed across devices
+/// would turn into a copy of its target (and a dangling link would fail).
 #[cfg(target_os = "linux")]
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    if from.is_dir() {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.file_type().is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+    } else if meta.is_dir() {
         std::fs::create_dir_all(to)?;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
@@ -651,6 +688,51 @@ mod linux_tests {
         assert!(trash.empty().is_ok());
         assert!(trash.list().unwrap().is_empty());
         assert!(trash.files_dir().read_dir().unwrap().next().is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copying_across_devices_keeps_a_symlink_a_symlink() {
+        let (trash, root) = test_trash("symlink-copy");
+        let _ = trash;
+        let target = root.join("target.txt");
+        write_file(&target, "the real file");
+        let link = root.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let copied = root.join("copied-link.txt");
+        copy_tree(&link, &copied).unwrap();
+        assert!(fs::symlink_metadata(&copied).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&copied).unwrap(), target);
+
+        // a dangling link copies too, and a link inside a copied folder stays a link
+        let dangling = root.join("dangling.txt");
+        std::os::unix::fs::symlink(root.join("gone.txt"), &dangling).unwrap();
+        let dir = root.join("folder");
+        fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("inside.txt")).unwrap();
+        let copied_dir = root.join("folder-copy");
+        copy_tree(&dir, &copied_dir).unwrap();
+        assert!(fs::symlink_metadata(copied_dir.join("inside.txt")).unwrap().file_type().is_symlink());
+        let copied_dangling = root.join("dangling-copy.txt");
+        copy_tree(&dangling, &copied_dangling).unwrap();
+        assert!(fs::symlink_metadata(&copied_dangling).unwrap().file_type().is_symlink());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_reserved_trashinfo_name_is_never_overwritten() {
+        let (trash, root) = test_trash("reserved-name");
+        trash.ensure_dirs().unwrap();
+        // a stale info file with no file beside it still holds its name
+        let stale = trash.info_dir().join("report.txt.trashinfo");
+        fs::write(&stale, "someone else's record").unwrap();
+        let file = root.join("report.txt");
+        write_file(&file, "mine");
+        let done = trash.trash(&[file]);
+        assert!(done[0].1.is_ok(), "{}", done[0].1.as_ref().unwrap_err());
+        assert_eq!(fs::read_to_string(&stale).unwrap(), "someone else's record");
+        assert!(trash.files_dir().join("report 1.txt").exists());
+        assert!(trash.info_dir().join("report 1.txt.trashinfo").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
