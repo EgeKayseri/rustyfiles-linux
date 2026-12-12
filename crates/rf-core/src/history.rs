@@ -448,6 +448,14 @@ pub fn clean_path(p: &Path) -> PathBuf {
     if s.contains("://") || lower.starts_with("shell:") || s.starts_with("::") || verbatim {
         return p.to_path_buf();
     }
+    // On Linux and macOS `/` is the separator and `\` may be part of a name: turning `/home/me`
+    // into `\home\me` made it a relative path, and every folder opened as "not found" (#2)
+    #[cfg(unix)]
+    if s.starts_with('/') {
+        return clean_unix_path(s);
+    } else if !s.starts_with("\\\\") && !(s.len() >= 2 && s.as_bytes()[1] == b':') {
+        return p.to_path_buf(); // relative: nothing to anchor `..` to
+    }
     let s = s.replace('/', "\\");
     // the prefix: `C:` or a UNC `\\server\share`
     let (prefix, rest) = if let Some(body) = s.strip_prefix("\\\\") {
@@ -490,6 +498,31 @@ pub fn clean_path(p: &Path) -> PathBuf {
     PathBuf::from(out)
 }
 
+/// [`clean_path`] for an absolute Unix path: doubled `/` collapse, `.` and `..` resolve
+/// lexically (`..` stops at `/`), and there's no trailing `/` except on the root.
+#[cfg(unix)]
+fn clean_unix_path(s: &str) -> PathBuf {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in s.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    if parts.is_empty() {
+        return PathBuf::from("/");
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in parts {
+        out.push('/');
+        out.push_str(c);
+    }
+    PathBuf::from(out)
+}
+
 #[cfg(test)]
 mod clean_tests {
     use super::*;
@@ -502,7 +535,6 @@ mod clean_tests {
         assert_eq!(c("d:"), "D:|");
         assert_eq!(c("D:/"), "D:|");
         assert_eq!(c("C:|..|..".replace('|', "\\").as_str()), "C:|");
-        assert_eq!(c("//server/share/a/b/"), "||server|share|a|b");
         assert_eq!(c("||server|share".replace('|', "\\").as_str()), "||server|share");
         assert_eq!(c("||server".replace('|', "\\").as_str()), "||server");
         // a share named like a part of the server: a WSL distro called "wsl", a share "a" on "nas"
@@ -515,7 +547,35 @@ mod clean_tests {
         assert_eq!(c("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
         assert_eq!(c("||?|C:|a/b".replace('|', "\\").as_str()), "||?|C:|a/b");
         assert_eq!(c("C:/Fotoğraflar/Tatil"), "C:|Fotoğraflar|Tatil");
+    }
+
+    // `//server/share` and a relative `a/b` are Windows forms on Windows only: elsewhere `/` is
+    // the separator (#2)
+    #[test]
+    #[cfg(windows)]
+    fn clean_paths_windows_slashes() {
+        let c = |s: &str| clean_path(Path::new(s)).to_string_lossy().replace('\\', "|");
+        assert_eq!(c("//server/share/a/b/"), "||server|share|a|b");
         assert_eq!(c("klasör/alt"), "klasör|alt");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn clean_paths_unix() {
+        let c = |s: &str| clean_path(Path::new(s)).to_string_lossy().into_owned();
+        assert_eq!(c("/home/me/projects"), "/home/me/projects");
+        assert_eq!(c("/home//me/./a/../b/"), "/home/me/b");
+        assert_eq!(c("/"), "/");
+        assert_eq!(c("//"), "/");
+        assert_eq!(c("/.."), "/");
+        assert_eq!(c("/home/../../etc"), "/etc");
+        assert_eq!(c("//server/share/a"), "/server/share/a");
+        // a backslash is an ordinary character in a Unix name
+        assert_eq!(c("/tmp/a\\b"), "/tmp/a\\b");
+        assert_eq!(c("/home/me/Fotoğraflar/Tatil"), "/home/me/Fotoğraflar/Tatil");
+        // relative paths stay as they are
+        assert_eq!(c("klasör/alt"), "klasör/alt");
+        assert_eq!(c("a/../b"), "a/../b");
     }
 }
 
