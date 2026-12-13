@@ -46,6 +46,16 @@ fn hex(c: u32) -> Hsla {
     rgb(c).into()
 }
 
+/// `c` moved `t` (0..=1) of the way to `to`, channel by channel (0xRRGGBB).
+#[cfg(target_os = "linux")]
+fn mix_rgb(c: u32, to: u32, t: f32) -> u32 {
+    let ch = |s: u32| {
+        let (a, b) = (((c >> s) & 255) as f32, ((to >> s) & 255) as f32);
+        ((a + (b - a) * t).round() as u32).min(255) << s
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
 fn hexa(c: u32, a: f32) -> Hsla {
     let mut h: Hsla = rgb(c).into();
     h.a = a;
@@ -273,7 +283,11 @@ impl Palette {
                 BackdropPref::Glass => 0.45,
                 BackdropPref::Solid => 1.0,
             };
-            p.window_bg = Hsla { a, ..(if p.dark { hex(0x202020) } else { hex(0xF3F3F3) }) };
+            // the grey takes a little of the desktop's accent (the pywal / KDE / GNOME colour), as Windows' Mica takes a little of the
+            // wallpaper: a new theme changes the window's colour too, not only its folders and buttons
+            let (grey, share) = if p.dark { (0x202020, 0.14) } else { (0xF3F3F3, 0.08) };
+            let base = system_accent().map_or(grey, |acc| mix_rgb(grey, acc.base(), share));
+            p.window_bg = Hsla { a, ..hex(base) };
         }
         // the user's theme folder: its colours over these (issues 93 and 94)
         crate::themes::apply(&mut p);
