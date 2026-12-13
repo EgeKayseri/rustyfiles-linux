@@ -217,6 +217,12 @@ impl Palette {
             crate::settings::ThemePref::Light => Self::light(),
             crate::settings::ThemePref::Dark => Self::dark(),
             crate::settings::ThemePref::Black => Self::black(),
+            // Linux: the desktop's own setting (KDE, pywal, GNOME: rf_win::accent), since without a settings portal GPUI says light
+            #[cfg(target_os = "linux")]
+            crate::settings::ThemePref::System => {
+                if rf_win::accent::apps_use_dark() { Self::dark() } else { Self::light() }
+            }
+            #[cfg(not(target_os = "linux"))]
             crate::settings::ThemePref::System => match window.appearance() {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
                 _ => Self::light(),
@@ -234,6 +240,21 @@ impl Palette {
         if crate::settings::solid_backdrop() {
             // "Solid" material: Windows 11's plain window color instead of Mica
             p.window_bg = if p.dark { hex(0x202020) } else { hex(0xF3F3F3) };
+        }
+        // Linux (issue 2): no Mica or Acrylic is painted behind the window; the compositor's blur (Hyprland, KWin) shows through it
+        // instead, so the window's own tint carries the material: nearly opaque for Mica, clearer for Mica Alt and Acrylic, clearest
+        // for Glass
+        #[cfg(target_os = "linux")]
+        if !crate::settings::solid_backdrop() {
+            use crate::settings::BackdropPref;
+            let a = match crate::settings::backdrop_kind() {
+                BackdropPref::Mica => 0.84,
+                BackdropPref::MicaAlt => 0.74,
+                BackdropPref::Acrylic => 0.62,
+                BackdropPref::Glass => 0.45,
+                BackdropPref::Solid => 1.0,
+            };
+            p.window_bg = Hsla { a, ..(if p.dark { hex(0x202020) } else { hex(0xF3F3F3) }) };
         }
         // the user's theme folder: its colours over these (issues 93 and 94)
         crate::themes::apply(&mut p);
