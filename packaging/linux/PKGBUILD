@@ -1,0 +1,40 @@
+# Maintainer: EgeKayseri
+pkgname=rustyfiles-git
+pkgver=1.2.1
+pkgrel=1
+pkgdesc="Fast file manager that never freezes (tabs, dual panes, archives as folders) - Linux port"
+arch=('x86_64')
+url="https://github.com/EgeKayseri/rustyfiles-linux"
+license=('MIT')
+depends=('wayland' 'libxkbcommon' 'vulkan-icd-loader' 'fontconfig' 'freetype2' 'libx11' 'libxcb' 'xdg-utils' 'openssl')
+optdepends=('wl-clipboard: copy and paste files with other programs')
+makedepends=('git' 'rust' 'cargo' 'clang' 'cmake' 'pkgconf')
+provides=('rustyfiles')
+conflicts=('rustyfiles')
+options=('!lto')
+source=("rustyfiles::git+https://github.com/EgeKayseri/rustyfiles-linux.git#branch=arch-linux")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd rustyfiles
+  printf "1.2.1.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd rustyfiles
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd rustyfiles
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p rf-app --bin rustyfiles
+}
+
+package() {
+  cd rustyfiles
+  install -Dm755 target/release/rustyfiles "$pkgdir/usr/bin/rustyfiles"
+  install -Dm644 packaging/linux/com.rustyfiles.linux.desktop "$pkgdir/usr/share/applications/com.rustyfiles.linux.desktop"
+  install -Dm644 packaging/linux/rustyfiles.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/rustyfiles.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

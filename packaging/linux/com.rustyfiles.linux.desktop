@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=RustyFiles
+GenericName=File Manager
+Comment=A fast file manager that never freezes: tabs, dual panes, archives as folders
+Exec=rustyfiles %U
+Icon=rustyfiles
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;Core;
+MimeType=inode/directory;
+StartupWMClass=com.rustyfiles.linux
+Keywords=files;folders;explorer;file manager;
