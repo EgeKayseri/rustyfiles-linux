@@ -1108,8 +1108,10 @@ pub mod handover {
 
     pub static GATE: Gate = Gate::new();
 
-    pub fn tracing() -> bool { false }
-    pub fn trace(_step: &str) {}
+    pub fn tracing() -> bool { true }
+    /// The steps of a launch go to the log (issue 2: Super+E sometimes started a second rustyfiles beside the first, with nothing
+    /// saying why).
+    pub fn trace(step: &str) { log::info!("handover: {step}"); }
 
     // One running rustyfiles per user: a second launch hands its folder to the first through a Unix socket in
     // $XDG_RUNTIME_DIR and ends (the Windows side does this with a named pipe). A line goes over, a line ("ok" or
@@ -1130,8 +1132,9 @@ pub mod handover {
         fn answer(&mut self, word: &str) -> bool {
             self.0.take().is_some_and(|mut s| s.write_all(word.as_bytes()).is_ok())
         }
-        pub fn done(mut self) -> bool { self.answer("ok\n") }
-        pub fn refuse(mut self) -> bool { self.answer("no\n") }
+        /// (the return is whether a quit was held back for this request: never here, `Gate::try_leave` holds none back)
+        pub fn done(mut self) -> bool { self.answer("ok\n"); false }
+        pub fn refuse(mut self) -> bool { trace("first: request refused, the second launch shows it itself"); self.answer("no\n"); false }
     }
     impl Drop for Ack {
         fn drop(&mut self) { let _ = self.answer("ok\n"); }
@@ -1179,15 +1182,28 @@ pub mod handover {
     pub fn send_followup(message: &str) -> bool { send("rustyfiles", message, &LIMITS).unwrap_or(false) }
     pub fn acquire_in(app: &str, message: &str, lim: &Limits) -> Role {
         let path = socket_path(app);
-        match send(app, message, lim) {
+        // A "no" is asked again for a moment: the running one may be between two states (a window closing, one being made). Going on
+        // at once made a second rustyfiles with a window of its own, which then lived on in the background (issue 2).
+        let mut answer = send(app, message, lim);
+        let mut tries = 0;
+        while answer == Some(false) && tries < 6 {
+            std::thread::sleep(Duration::from_millis(250));
+            tries += 1;
+            answer = send(app, message, lim);
+        }
+        match answer {
             Some(true) => {
+                trace(&format!("second: handed over (after {tries} retries)"));
                 std::thread::sleep(Duration::from_millis(150));
                 raise_running();
                 return Role::Forwarded;
             }
-            // the running one is leaving or stalled: this one shows the folder itself (without the socket)
-            Some(false) => return Role::Primary(InstanceGuard),
-            None => {}
+            // the running one is leaving: this one shows the folder itself (without the socket)
+            Some(false) => {
+                trace("second: refused, showing it here");
+                return Role::Primary(InstanceGuard);
+            }
+            None => trace("second: nobody answered, this one is the first"),
         }
         // nobody answered: a socket left by a crash is taken over
         let _ = std::fs::remove_file(&path);

@@ -998,6 +998,7 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
                 return true;
             }
         }
+        log::info!("launch without a folder: no open window took it");
     }
     let (msg, ours) = match msg.strip_prefix(SELECT_TAB_PREFIX) {
         Some(file) => (format!("{SELECT_PREFIX}{file}"), true),
@@ -1044,6 +1045,9 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
     // (a new window comes to the front the same way: issue 379)
     let made = crate::open_main_window_in_front_with_start(start, None, cx).is_some();
     crate::shell::desktop::open::mark("main: a new window was made for the place");
+    if !made {
+        log::warn!("launch {msg:?}: no window took it and none could be made");
+    }
     made
 }
 
