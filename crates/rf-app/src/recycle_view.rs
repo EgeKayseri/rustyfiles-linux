@@ -339,8 +339,19 @@ impl RecycleView {
         cx.notify();
     }
 
-    pub(crate) fn empty_bin(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn empty_bin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.items.is_empty() || self.busy {
+            return;
+        }
+        // (Linux: nothing asks on the system's side, so the app does, before anything is gone for good: issue 2)
+        if cfg!(target_os = "linux") {
+            let me = cx.entity().downgrade();
+            ask_empty(window, cx, move |cx| {
+                let _ = me.update(cx, |v, cx| {
+                    v.status = None;
+                    v.run(cx, || rf_win::recycle::empty(false));
+                });
+            });
             return;
         }
         self.status = None;
@@ -798,7 +809,7 @@ impl Render for RecycleView {
             .child(
                 // (a greyed button takes no click: an empty bin asked whether to empty it, issue 409)
                 button("rb-empty", L::Trash, t!("Kutuyu boşalt"), !self.items.is_empty() && !self.busy, &p)
-                    .when(!self.items.is_empty() && !self.busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.empty_bin(cx)))),
+                    .when(!self.items.is_empty() && !self.busy, |b| b.on_click(cx.listener(|this, _, window, cx| this.empty_bin(window, cx)))),
             )
             .child(
                 button("rb-settings", L::Settings, t!("Ayarlar"), true, &p).on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
@@ -1123,4 +1134,23 @@ mod tests {
         assert_eq!(arrange(&items, "iş", Col::Name, false), vec![1]);
         assert!(arrange(&items, "yok", Col::Name, false).is_empty());
     }
+}
+
+/// "Empty the Trash?" with the app's own dialog, then `then` (Linux, where the system shows no question of its own: issue 2).
+pub(crate) fn ask_empty(window: &mut Window, cx: &mut App, then: impl Fn(&mut App) + 'static) {
+    let then = std::rc::Rc::new(then);
+    crate::prompt::show(
+        t!("Geri Dönüşüm Kutusunu boşalt"),
+        Some(t!("İçindeki her şey kalıcı olarak silinecek. Bu geri alınamaz.").to_string()),
+        None,
+        vec![
+            crate::prompt::Button::new(t!("Boşalt"), crate::prompt::Kind::Danger, move |_, _, cx| {
+                then(cx);
+                Ok(())
+            }),
+            crate::prompt::Button::cancel(),
+        ],
+        window,
+        cx,
+    );
 }

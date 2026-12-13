@@ -2433,6 +2433,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Shift+sağ tık ya da Shift+F10 ile gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken", "Comes with Shift+right-click or Shift+F10, or with \"Always show every command in the right-click menu\" on"),
     ("Son silineni geri yükle", "Restore the last deleted item"),
     ("Geri Dönüşüm Kutusunu boşalt", "Empty the Recycle Bin"),
+    ("İçindeki her şey kalıcı olarak silinecek. Bu geri alınamaz.", "Everything in it will be deleted permanently. This cannot be undone."),
+    ("Boşalt", "Empty"),
     ("Izgarada adın altında boyut", "Size under the name in the grid"),
     ("Her öğenin altında boyutu yazar; klasörlerinki, boyutu biliniyorsa", "Each item's size under it; a folder's when its size is known"),
     ("Çift bölme kapanınca kapanan bölme", "Pane that closes when dual pane is switched off"),
