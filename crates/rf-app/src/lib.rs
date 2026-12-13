@@ -908,6 +908,9 @@ pub fn main() {
         shell::note_host_start(&std::env::args().skip(1).collect::<Vec<_>>());
     }
     let arg = std::env::args().nth(1).map(|a| a.trim().trim_matches('"').to_string()).filter(|a| !a.is_empty());
+    // desktop entries hand folders over as `file://` URIs (`Exec=rustyfiles %U`, the default file manager on Linux, issue 2)
+    #[cfg(target_os = "linux")]
+    let arg = arg.map(|a| rf_win::ops::path_of_uri(&a).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a));
     let arg = arg.filter(|_| !open_look_settings && pick.is_none() && !bar_preview && !quick_search && !dock && !no_window && !background_start && !snip_only);
     // jump list task "New window"
     let new_window = arg.as_deref() == Some(rf_win::jumplist::NEW_WINDOW_ARG);
@@ -992,7 +995,8 @@ pub fn main() {
                 // Explorer opens folders through the verb we took over: what we just handed it may
                 // come straight back. Never ping-pong; a path is then shown here (with its error).
                 rf_win::handover::trace("main: not a folder for us (or a namespace we do not list): to Explorer unless it just came from there");
-                if !rf_win::default_fm::forwarded_recently(&arg) {
+                // (on Linux there is no Explorer to hand it to: the process ended without a window, issue 2)
+                if cfg!(windows) && !rf_win::default_fm::forwarded_recently(&arg) {
                     rf_win::default_fm::note_forward(&arg);
                     rf_win::handover::trace("main: handed to Explorer, this process ends");
                     rf_win::explorer_catch::quiet_for(std::time::Duration::from_secs(5));

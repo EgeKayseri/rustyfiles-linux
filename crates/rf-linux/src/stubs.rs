@@ -271,19 +271,66 @@ pub mod default_fm {
         pub program_exists: bool,
     }
 
-    pub fn is_enabled(_classes: &str) -> bool { false }
-    pub fn enable(_exe: &str, _classes: &str) -> anyhow::Result<()> {
-        anyhow::bail!("default file manager registration is not implemented on Linux yet")
+    // The default file manager on Linux is the program of `inode/directory` in mimeapps.list (xdg-mime), issue 2.
+    pub const DESKTOP_ID: &str = "com.rustyfiles.linux.desktop";
+
+    fn query() -> Option<String> {
+        let out = std::process::Command::new("xdg-mime").args(["query", "default", "inode/directory"]).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
-    pub fn disable(_classes: &str) -> anyhow::Result<()> { Ok(()) }
+    pub fn is_enabled(_classes: &str) -> bool { query().is_some_and(|d| d == DESKTOP_ID) }
+
+    fn installed_entry() -> bool {
+        let mut roots = vec![dirs::data_dir().unwrap_or_default()];
+        let sys = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+        roots.extend(sys.split(':').map(PathBuf::from));
+        roots.iter().any(|d| d.join("applications").join(DESKTOP_ID).is_file())
+    }
+
+    /// The desktop entry, written for this user when no package installed one (a build run from its folder).
+    pub fn entry_text(exe: &str) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=RustyFiles\nGenericName=File Manager\nExec=\"{exe}\" %U\nIcon=rustyfiles\nTerminal=false\nCategories=System;FileTools;FileManager;Utility;Core;\nMimeType=inode/directory;\nStartupWMClass=com.rustyfiles.linux\n"
+        )
+    }
+
+    pub fn enable(exe: &str, _classes: &str) -> anyhow::Result<()> {
+        if !installed_entry() {
+            let dir = dirs::data_dir().ok_or_else(|| anyhow::anyhow!("no data folder"))?.join("applications");
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(DESKTOP_ID), entry_text(exe))?;
+        }
+        let ok = std::process::Command::new("xdg-mime").args(["default", DESKTOP_ID, "inode/directory"]).status()?.success();
+        anyhow::ensure!(ok, "xdg-mime could not set the default file manager");
+        Ok(())
+    }
+
+    /// mimeapps.list without our `inode/directory` default (another program's line is left alone).
+    pub fn without_us(text: &str) -> String {
+        text.lines()
+            .filter(|l| {
+                let l = l.trim();
+                !(l.starts_with("inode/directory=") && l.trim_start_matches("inode/directory=").split(';').all(|d| d.is_empty() || d == DESKTOP_ID))
+            })
+            .map(|l| format!("{l}\n"))
+            .collect()
+    }
+
+    pub fn disable(_classes: &str) -> anyhow::Result<()> {
+        let Some(path) = dirs::config_dir().map(|d| d.join("mimeapps.list")) else { return Ok(()) };
+        let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+        let new = without_us(&text);
+        if new != text {
+            std::fs::write(&path, new)?;
+        }
+        Ok(())
+    }
     pub fn heal(_exe: &str, _classes: &str) -> bool { false }
     pub fn add_archives(_exe: &str, _classes: &str) -> bool { false }
     pub fn forwarded_recently(_arg: &str) -> bool { false }
     pub fn note_forward(_arg: &str) {}
     pub fn other_folder_handler(_classes: &str) -> Option<OtherHandler> { None }
-    pub fn take_over_folders(_exe: &str, _classes: &str) -> anyhow::Result<()> {
-        anyhow::bail!("default file manager registration is not implemented on Linux yet")
-    }
+    pub fn take_over_folders(exe: &str, classes: &str) -> anyhow::Result<()> { enable(exe, classes) }
 }
 
 pub mod desktop {
