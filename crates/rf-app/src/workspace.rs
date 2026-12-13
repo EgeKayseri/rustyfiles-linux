@@ -7501,7 +7501,11 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
                 // (reported privately).
                 #[cfg(windows)]
                 None => match code_on_path() {
-                    Some(code) => std::process::Command::new(code).arg(&dir).creation_flags(CREATE_NO_WINDOW).spawn(),
+                    Some(code) => {
+                        use std::os::windows::process::CommandExt as _;
+                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                        std::process::Command::new(code).arg(&dir).creation_flags(CREATE_NO_WINDOW).spawn()
+                    }
                     None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no editor found and no `code` on the PATH")),
                 },
                 #[cfg(not(windows))]

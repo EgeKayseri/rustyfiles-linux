@@ -67,7 +67,7 @@ pub struct Plan {
 /// whatever the switch says for the next one).
 pub fn plan(to: Mode, now: &Facts, running_as_shell: bool) -> Plan {
     let mut p = Plan::default();
-    let mut set = |slot: &mut Option<bool>, current: bool, want: bool| {
+    let set = |slot: &mut Option<bool>, current: bool, want: bool| {
         if current != want {
             *slot = Some(want);
         }

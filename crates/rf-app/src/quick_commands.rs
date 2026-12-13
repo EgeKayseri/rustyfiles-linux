@@ -1,6 +1,6 @@
 //! Pinned commands and the Windows program launch shared by the toolbar and file drops.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::input::InputState;
