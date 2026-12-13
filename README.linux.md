@@ -33,10 +33,24 @@ And in this branch (`crates/rf-linux/src/ops.rs` and the stubs it replaces):
 - **Default file manager**: Quick setup's "Folders open in rustyfiles" switch sets `inode/directory`
   with `xdg-mime`; `file://` URIs are accepted on the command line (`Exec=rustyfiles %U`)
 - A folder that is not there no longer ends the program silently (it was handed to `explorer.exe`)
-- Windows-only Quick setup rows (Explorer, Dock, HyperGlass, start with Windows) are hidden
+- **Folders refresh by themselves** (inotify): a file made, deleted or renamed by any program shows at once
+- **Drives**: the real disks and partitions from `/sys/class/block`, udev and `/proc/self/mountinfo`
+  (USB sticks come and go, unmounted ones are mounted with `udisksctl` on click, eject powers them off),
+  with their used space as a bar and as numbers; a drive's Properties show its space
+- **Folder sizes** in Properties, the Size column and "Calculate size" (stays on one file system, like `du -x`)
+- **Thumbnails and previews** of pictures (PNG, JPEG, GIF, WebP, BMP, ICO, TIFF, QOI), shared with
+  other programs through the freedesktop thumbnail cache, and the system's thumbnailers for the rest;
+  rotating pictures; file hashes
+- **Looks like the desktop**: a see-through window with the compositor's blur, and the accent colour
+  (folders too) from KDE, pywal or GNOME, followed live when the theme changes
+- **Menus open inside the window**: a Wayland program cannot place a window of its own, and the
+  compositor tiled every menu as a window
+- **Super+E** brings the open window forward (one process, no extra tab)
+- Linux words in the interface (Trash, Super+E, "start when you log in"), and the Windows-only
+  settings pages and Quick setup rows (Explorer, Dock, HyperGlass, admin, start with Windows) are hidden
 
-Not there yet on Linux: thumbnails of some formats, drive eject, network places, file
-properties dialog, Open/Save dialog replacement, the Dock and HyperGlass (Windows features).
+Not there yet on Linux: the "Open with" list of programs, Space preview (DirectLook), network
+places, the Open/Save dialog replacement, the Dock and HyperGlass (Windows features).
 
 ## Install (Arch)
 
