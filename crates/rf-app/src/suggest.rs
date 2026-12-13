@@ -318,6 +318,8 @@ impl Item {
         match self {
             Item::Dialogs => n.has_dialog_dll || n.dialogs,
             Item::Admin => crate::admin_helper::OFFERED || n.admin,
+            // Explorer, the taskbar, Windows' materials and its Default apps page have no Linux counterpart (issue 2)
+            Item::CatchExplorer | Item::Dock | Item::Glass | Item::Archives | Item::StartWithWindows if cfg!(target_os = "linux") => false,
             _ => true,
         }
     }
