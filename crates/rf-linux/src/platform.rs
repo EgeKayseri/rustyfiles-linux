@@ -110,8 +110,14 @@ pub mod accent {
 
     /// (accent, dark), read again at most every few seconds: the palette asks on every paint, and a changed wallpaper (pywal) or
     /// desktop setting is followed soon enough
+    /// The desktop's colour as last read: (when, accent, dark, whether GNOME had answered).
+    static LAST: parking_lot::Mutex<Option<(std::time::Instant, Option<u32>, bool, bool)>> = parking_lot::Mutex::new(None);
+
+    /// Forgets the colour read last: the next look reads the desktop again (a new pywal palette was just written; without this
+    /// it showed only once the 3 s were over).
+    pub fn forget() { *LAST.lock() = None; }
+
     fn desktop() -> (Option<u32>, bool) {
-        static LAST: parking_lot::Mutex<Option<(std::time::Instant, Option<u32>, bool, bool)>> = parking_lot::Mutex::new(None);
         let mut last = LAST.lock();
         let gnome_now = GNOME.get().is_some();
         if let Some((at, a, d, had_gnome)) = *last {

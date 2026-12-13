@@ -90,14 +90,16 @@ pub fn follow_system_accent(cx: &mut App) {
             let _ = tx.unbounded_send(());
         }),
     );
-    // Linux: pywal writes the theme's colours to ~/.cache/wal when the wallpaper changes; the folders and the accent follow it at once
+    // Linux (issue 2): pywal writes the theme's colours to ~/.cache/wal when the wallpaper changes; the accent follows it at once:
+    // the colour read last is forgotten as soon as pywal is done writing (100 ms without a write), and read again
     #[cfg(target_os = "linux")]
     let wal = {
         let tx = wal_tx;
         std::env::var_os("HOME")
             .map(|h| std::path::PathBuf::from(h).join(".cache/wal"))
             .filter(|d| d.is_dir())
-            .and_then(|d| rf_win::watch::watch_dir(&d, std::time::Duration::from_millis(300), move || {
+            .and_then(|d| rf_win::watch::watch_dir(&d, std::time::Duration::from_millis(100), move || {
+                rf_win::accent::forget();
                 let _ = tx.unbounded_send(());
             }).ok())
     };
@@ -106,8 +108,10 @@ pub fn follow_system_accent(cx: &mut App) {
         #[cfg(target_os = "linux")]
         let _wal = wal;
         while rx.next().await.is_some() {
-            // (Windows writes several values in a row: one look after they settle; Linux keeps the desktop's colour for 3 s)
-            cx.background_executor().timer(std::time::Duration::from_millis(if cfg!(target_os = "linux") { 3100 } else { 150 })).await;
+            // (Windows writes several values in a row: one look after they settle; on Linux the watch already waited for that)
+            if !cfg!(target_os = "linux") {
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            }
             while rx.try_recv().is_ok() {}
             if reread_system_accent() {
                 log::info!("theme: Windows' accent colour changed");
