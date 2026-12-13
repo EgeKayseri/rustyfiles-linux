@@ -127,7 +127,8 @@ impl ToApp {
 /// directlook.exe: bu programın yanında.
 pub fn exe() -> Option<PathBuf> {
     let me = std::env::current_exe().ok()?;
-    let p = me.with_file_name("directlook.exe");
+    // (no ".exe" outside Windows: on Linux the file is plain "directlook", issue 2)
+    let p = me.with_file_name(format!("directlook{}", std::env::consts::EXE_SUFFIX));
     p.exists().then_some(p)
 }
 

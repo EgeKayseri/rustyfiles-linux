@@ -54,6 +54,13 @@ fn backdrop(s: &LookSettings) -> WindowBackgroundAppearance {
     })
 }
 
+/// The path in the platform's own separators. Windows: the shell's APIs cannot parse `C:/a/b` (properties and thumbnails came
+/// back empty), so `/` becomes `\`. Elsewhere `\` is a letter of a name and `/` the separator: turning them made every file
+/// "not found" on Linux (issue 2).
+fn native(path: PathBuf) -> PathBuf {
+    if cfg!(windows) { PathBuf::from(path.to_string_lossy().replace('/', "\\")) } else { path }
+}
+
 impl LookManager {
     fn global(cx: &mut App) -> &mut LookManager {
         cx.default_global::<LookManager>()
@@ -103,8 +110,7 @@ impl LookManager {
 
     pub fn show(path: PathBuf, opts: ShowOpts, cx: &mut App) {
         trace::start();
-        // kabuk API'leri `C:/a/b` biçimini ayrıştıramaz (özellikler, küçük resimler boş gelir)
-        let path = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+        let path = native(path);
         if opts.pin {
             Self::pin_current(cx);
         } else if Self::with_active(cx, |v, w, cx| v.set_path(path.clone(), w, cx)).is_some() {
@@ -150,6 +156,9 @@ impl LookManager {
             focus: s.look_focus_on_open,
             ..TitleBar::window_options()
         };
+        // (a name of its own on Linux: the compositor's rules can float the preview instead of tiling it beside the list, issue 2)
+        #[cfg(target_os = "linux")]
+        let options = WindowOptions { app_id: Some("com.rustyfiles.directlook".into()), ..options };
         let show_in_taskbar = s.look_show_in_taskbar;
         match cx.open_window(options, move |window, cx| {
             let hwnd = window::hwnd_of(window);
@@ -186,8 +195,7 @@ impl LookManager {
     /// else in a new one.
     pub fn compare(left: PathBuf, right: PathBuf, cx: &mut App) {
         trace::start();
-        let fix = |p: PathBuf| PathBuf::from(p.to_string_lossy().replace('/', "\\"));
-        let (left, right) = (fix(left), fix(right));
+        let (left, right) = (native(left), native(right));
         if Self::with_active(cx, |v, w, cx| v.set_pair(left.clone(), right.clone(), w, cx)).is_some() {
             return;
         }
@@ -210,7 +218,7 @@ impl LookManager {
 
     /// Seçim değişti: açık pencere yeni dosyayı gösterir.
     pub fn switch(path: PathBuf, cx: &mut App) {
-        let path = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+        let path = native(path);
         if Self::current_path(cx).as_ref() == Some(&path) {
             return;
         }

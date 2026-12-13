@@ -490,6 +490,10 @@ fn texts(q: &Question) -> (String, Vec<String>, Option<String>, &'static str, &'
 /// Windows shows our toasts only for the installed app: its Start menu shortcut carries the AppUserModelID. A build from the source
 /// tree or the portable zip has none, and a toast would vanish without a word: those ask in the window.
 fn toasts_usable() -> bool {
+    // (Linux: the desktop's notifications through notify-send, which need no shortcut, issue 2)
+    #[cfg(target_os = "linux")]
+    return rf_win::toast_post::available();
+    #[cfg(not(target_os = "linux"))]
     dirs::data_dir().is_some_and(|d| d.join(r"Microsoft\Windows\Start Menu\Programs\rustyfiles.lnk").exists())
 }
 

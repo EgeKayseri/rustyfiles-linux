@@ -28,12 +28,13 @@ prepare() {
 build() {
   cd rustyfiles
   export CARGO_TARGET_DIR=target
-  cargo build --frozen --release -p rf-app --bin rustyfiles
+  cargo build --frozen --release -p rf-app --bin rustyfiles --bin directlook
 }
 
 package() {
   cd rustyfiles
   install -Dm755 target/release/rustyfiles "$pkgdir/usr/bin/rustyfiles"
+  install -Dm755 target/release/directlook "$pkgdir/usr/bin/directlook"
   install -Dm644 packaging/linux/com.rustyfiles.linux.desktop "$pkgdir/usr/share/applications/com.rustyfiles.linux.desktop"
   install -Dm644 packaging/linux/rustyfiles.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/rustyfiles.png"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

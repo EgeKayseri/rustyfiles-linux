@@ -314,7 +314,49 @@ pub mod dialogs {
         Save { filters: &'a [(&'a str, &'a str)], default_name: &'a str },
     }
 
-    pub fn pick(_owner: isize, _title: &str, _kind: Pick<'_>) -> Option<PathBuf> { None }
+    /// The desktop's own chooser: zenity (GTK) or, on KDE, kdialog. Issue 2: as a stub every "Choose a folder" (Ferry's folder
+    /// for received files among them) did nothing on Linux. None when cancelled or when neither program is there.
+    pub fn pick(_owner: isize, title: &str, kind: Pick<'_>) -> Option<PathBuf> {
+        let out = if crate::ops::which("zenity").is_some() {
+            let mut c = std::process::Command::new("zenity");
+            c.args(["--file-selection", &format!("--title={title}")]);
+            match &kind {
+                Pick::Folder => {
+                    c.arg("--directory");
+                }
+                Pick::File { filters } => {
+                    c.args(zenity_filters(filters));
+                }
+                Pick::Save { filters, default_name } => {
+                    c.args(["--save", "--confirm-overwrite", &format!("--filename={default_name}")]).args(zenity_filters(filters));
+                }
+            }
+            c.output().ok()?
+        } else if crate::ops::which("kdialog").is_some() {
+            let mut c = std::process::Command::new("kdialog");
+            c.args(["--title", title]);
+            match &kind {
+                Pick::Folder => c.args(["--getexistingdirectory", "."]),
+                Pick::File { .. } => c.args(["--getopenfilename", "."]),
+                Pick::Save { default_name, .. } => c.args(["--getsavefilename", default_name]),
+            };
+            c.output().ok()?
+        } else {
+            log::warn!("pick: neither zenity nor kdialog is installed");
+            return None;
+        };
+        let path = String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']).to_string();
+        (out.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
+    }
+    /// Windows' filters ("Pictures", "*.png;*.jpg") as zenity's ("--file-filter=Pictures | *.png *.jpg").
+    fn zenity_filters(filters: &[(&str, &str)]) -> Vec<String> {
+        filters.iter().map(|(name, pattern)| format!("--file-filter={name} | {}", pattern.replace(';', " "))).collect()
+    }
+    #[cfg(test)]
+    #[test]
+    fn filters_are_written_the_zenity_way() {
+        assert_eq!(zenity_filters(&[("Pictures", "*.png;*.jpg")]), vec!["--file-filter=Pictures | *.png *.jpg".to_string()]);
+    }
     pub fn starts_with_windows() -> bool { false }
     pub fn starts_with_windows_as(_name: &str) -> bool { false }
     pub fn set_start_with_windows(_exe: &Path, _on: bool) -> anyhow::Result<()> { Ok(()) }
@@ -1238,6 +1280,8 @@ pub mod handover {
     }
 
     pub static GATE: Gate = Gate::new();
+    /// For the sockets of programs that never leave half-way (DirectLook, the dock's search): always admits.
+    pub static OPEN: Gate = Gate::new();
 
     pub fn tracing() -> bool { true }
     /// The steps of a launch go to the log (issue 2: Super+E sometimes started a second rustyfiles beside the first, with nothing
@@ -1251,7 +1295,30 @@ pub mod handover {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
 
-    static LISTENER: parking_lot::Mutex<Option<UnixListener>> = parking_lot::Mutex::new(None);
+    /// The bound sockets not yet served, by program (`single_instance` binds DirectLook's and the search's here too).
+    static LISTENERS: parking_lot::Mutex<Vec<(String, UnixListener)>> = parking_lot::Mutex::new(Vec::new());
+
+    /// Binds `app`'s socket, taking over one a crash left behind.
+    pub(crate) fn bind(app: &str) {
+        if let Some(l) = listen(app) {
+            LISTENERS.lock().push((app.to_string(), l));
+        }
+    }
+    fn listen(app: &str) -> Option<UnixListener> {
+        let path = socket_path(app);
+        let _ = std::fs::remove_file(&path);
+        let l = UnixListener::bind(&path).map_err(|e| log::warn!("single instance socket {}: {e}", path.display())).ok()?;
+        // only this user may talk to it (the socket falls back to the shared temp folder without $XDG_RUNTIME_DIR)
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        Some(l)
+    }
+    #[cfg(test)]
+    pub(crate) fn unbind(app: &str) { let _ = std::fs::remove_file(socket_path(app)); }
+    /// Sends one line to `app`; `None` when nobody listens, else whether it answered "ok".
+    pub(crate) fn send_line(app: &str, message: &str, limit: Duration) -> Option<bool> {
+        send(app, message, &Limits { connect: limit, stall: limit, exit_wait: limit })
+    }
 
     fn socket_path(app: &str) -> PathBuf {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -1272,8 +1339,12 @@ pub mod handover {
     }
 
     pub fn serve(on_message: impl Fn(String, Ack) + Send + Sync + 'static) { serve_with("rustyfiles", &GATE, on_message) }
-    pub fn serve_with(_app: &str, gate: &'static Gate, on_message: impl Fn(String, Ack) + Send + Sync + 'static) {
-        let Some(listener) = LISTENER.lock().take() else { return };
+    pub fn serve_with(app: &str, gate: &'static Gate, on_message: impl Fn(String, Ack) + Send + Sync + 'static) {
+        let taken = {
+            let mut l = LISTENERS.lock();
+            l.iter().position(|(a, _)| a == app).map(|i| l.remove(i).1)
+        };
+        let Some(listener) = taken.or_else(|| listen(app)) else { return };
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(LIMITS.connect));
@@ -1312,7 +1383,6 @@ pub mod handover {
     pub fn acquire(message: &str) -> Role { acquire_in("rustyfiles", message, &LIMITS) }
     pub fn send_followup(message: &str) -> bool { send("rustyfiles", message, &LIMITS).unwrap_or(false) }
     pub fn acquire_in(app: &str, message: &str, lim: &Limits) -> Role {
-        let path = socket_path(app);
         // A "no" is asked again for a moment: the running one may be between two states (a window closing, one being made). Going on
         // at once made a second rustyfiles with a window of its own, which then lived on in the background (issue 2).
         let mut answer = send(app, message, lim);
@@ -1337,11 +1407,7 @@ pub mod handover {
             None => trace("second: nobody answered, this one is the first"),
         }
         // nobody answered: a socket left by a crash is taken over
-        let _ = std::fs::remove_file(&path);
-        match UnixListener::bind(&path) {
-            Ok(l) => *LISTENER.lock() = Some(l),
-            Err(e) => log::warn!("single instance socket {}: {e}", path.display()),
-        }
+        bind(app);
         Role::Primary(InstanceGuard)
     }
 }
@@ -2112,6 +2178,8 @@ pub mod shell {
 }
 
 pub mod single_instance {
+    use std::time::Duration;
+
     pub enum Role {
         Primary(InstanceGuard),
         Forwarded,
@@ -2126,13 +2194,55 @@ pub mod single_instance {
     pub fn is_announced(_what: &str) -> bool { false }
     pub fn wait_until_gone(_what: &str) -> bool { true }
     pub fn acquire(_message: &str) -> Role { Role::Primary(InstanceGuard) }
-    pub fn acquire_app(_app: &str, _message: &str) -> Role { Role::Primary(InstanceGuard) }
-    pub fn send_to(_app: &str, _message: &str) -> bool { false }
-    pub fn serve(_on_message: impl Fn(String) + Send + Sync + 'static) {}
-    pub fn serve_app(_app: &str, _on_message: impl Fn(String) + Send + Sync + 'static) {}
+
+    // The other programs (DirectLook, the dock's search) talk over the same kind of socket as the file manager's own launches
+    // (`handover`): one per program and user in $XDG_RUNTIME_DIR, a line over and "ok" back. Issue 2: as stubs, Space in rustyfiles
+    // never reached DirectLook, and a second DirectLook started for every file.
+
+    /// The first copy of `app` takes its socket; a later one hands `message` to it and is told to end.
+    pub fn acquire_app(app: &str, message: &str) -> Role {
+        match crate::handover::send_line(app, message, Duration::from_secs(2)) {
+            Some(true) => Role::Forwarded,
+            _ => {
+                crate::handover::bind(app);
+                Role::Primary(InstanceGuard)
+            }
+        }
+    }
+    /// Whether a running `app` took the line.
+    pub fn send_to(app: &str, message: &str) -> bool { crate::handover::send_line(app, message, Duration::from_secs(2)) == Some(true) }
+    pub fn serve(on_message: impl Fn(String) + Send + Sync + 'static) { serve_app(&instance_name(), on_message) }
+    /// Every line that comes to `app`'s socket, on a thread of its own; the socket is made here when `acquire_app` did not.
+    pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static) {
+        crate::handover::serve_with(app, &crate::handover::OPEN, move |m, ack| {
+            on_message(m);
+            ack.done();
+        });
+    }
     pub fn runs_elevated_elsewhere(_app: &str) -> bool { false }
     pub fn elevated_copy_runs() -> bool { false }
     pub fn notice(_title: &str, _text: &str) {}
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_line_reaches_the_program_that_serves_it() {
+            let app = format!("rf-test-{}", std::process::id());
+            assert!(!send_to(&app, "x"), "nobody serves it yet");
+            assert!(matches!(acquire_app(&app, "first"), Role::Primary(_)));
+            let (tx, rx) = std::sync::mpsc::channel();
+            serve_app(&app, move |m| {
+                let _ = tx.send(m);
+            });
+            assert!(send_to(&app, "hello"));
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "hello");
+            assert!(matches!(acquire_app(&app, "second"), Role::Forwarded));
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "second");
+            crate::handover::unbind(&app);
+        }
+    }
 }
 
 pub mod sta {
@@ -2258,6 +2368,9 @@ pub mod thumbs {
 }
 
 pub mod toast_post {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
     pub struct Button {
         pub label: String,
         pub argument: String,
@@ -2272,10 +2385,73 @@ pub mod toast_post {
         pub stays: bool,
     }
 
-    pub fn show(_app_id: &str, _toast: &Toast<'_>, _on_activate: impl Fn(String) + Send + Sync + 'static) -> anyhow::Result<()> {
+    // The desktop's own notifications (any freedesktop notification daemon: mako, dunst, swaync, GNOME's, KDE's) through
+    // notify-send, which waits for a click and prints the chosen action. Issue 2: as a stub Ferry's "Accept?" question and its
+    // "received" note never showed on Linux. notify-send rather than a D-Bus crate: no new dependency, and libnotify is on
+    // practically every desktop.
+
+    /// The notifications on screen, by tag, with the id the daemon gave them (to close or replace them).
+    static SHOWN: parking_lot::Mutex<Vec<(String, u32)>> = parking_lot::Mutex::new(Vec::new());
+
+    pub fn available() -> bool { crate::ops::which("notify-send").is_some() }
+
+    pub fn show(_app_id: &str, toast: &Toast<'_>, on_activate: impl Fn(String) + Send + Sync + 'static) -> anyhow::Result<()> {
+        let mut cmd = Command::new("notify-send");
+        cmd.args(["--app-name=rustyfiles", "--icon=rustyfiles", "--print-id"]);
+        // (one that asks stays until answered, as the Windows toast with scenario "reminder" does)
+        cmd.arg(if toast.stays { "--expire-time=0" } else { "--expire-time=8000" });
+        if let Some(id) = id_of(toast.tag) {
+            cmd.arg(format!("--replace-id={id}"));
+        }
+        let mut arguments = Vec::new();
+        if !toast.launch.is_empty() {
+            // ("default" is the click on the notification itself)
+            cmd.arg("--action=default=Open");
+            arguments.push(("default".to_string(), toast.launch.to_string()));
+        }
+        for (i, b) in toast.buttons.iter().enumerate() {
+            cmd.arg(format!("--action=b{i}={}", b.label));
+            arguments.push((format!("b{i}"), b.argument.clone()));
+        }
+        cmd.arg(toast.title).arg(toast.lines.join("\n"));
+        let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let out = child.stdout.take().ok_or_else(|| anyhow::anyhow!("notify-send: no output"))?;
+        let tag = toast.tag.to_string();
+        std::thread::spawn(move || {
+            let mut lines = BufReader::new(out).lines();
+            // first the id, then (after a click) the action's name
+            if let Some(Ok(id)) = lines.next()
+                && let Ok(id) = id.trim().parse::<u32>()
+            {
+                let mut shown = SHOWN.lock();
+                shown.retain(|(t, _)| *t != tag);
+                shown.push((tag.clone(), id));
+            }
+            let chosen = lines.next().and_then(Result::ok);
+            let _ = child.wait();
+            SHOWN.lock().retain(|(t, _)| *t != tag);
+            if let Some(argument) = chosen.and_then(|c| arguments.into_iter().find(|(n, _)| *n == c.trim()).map(|(_, a)| a)) {
+                on_activate(argument);
+            }
+        });
         Ok(())
     }
-    pub fn remove(_app_id: &str, _tag: &str) {}
+
+    fn id_of(tag: &str) -> Option<u32> { SHOWN.lock().iter().find(|(t, _)| t == tag).map(|(_, id)| *id) }
+
+    /// Takes the notification away (the question was answered in the window, or the other side stopped waiting).
+    pub fn remove(_app_id: &str, tag: &str) {
+        let Some(id) = id_of(tag) else { return };
+        let _ = Command::new("gdbus")
+            .args([
+                "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications",
+                "--method", "org.freedesktop.Notifications.CloseNotification",
+            ])
+            .arg(id.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
 }
 
 pub mod tree_watch {
