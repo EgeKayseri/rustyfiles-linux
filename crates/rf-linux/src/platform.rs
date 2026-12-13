@@ -128,12 +128,25 @@ pub mod clipboard {
         Text(String),
     }
 
-    pub fn clear(_owner: isize) -> anyhow::Result<()> { Ok(()) }
-    pub fn sequence() -> u32 { 0 }
-    pub fn set_files(_owner: isize, _paths: &[PathBuf], _kind: Transfer) -> anyhow::Result<()> { Ok(()) }
-    pub fn has_files() -> bool { false }
-    pub fn can_paste() -> bool { false }
-    pub fn get_files(_owner: isize) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>> { Ok(None) }
+    pub fn clear(_owner: isize) -> anyhow::Result<()> {
+        *crate::ops::FILES.lock() = None;
+        crate::ops::SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    pub fn sequence() -> u32 { crate::ops::SEQUENCE.load(std::sync::atomic::Ordering::Relaxed) }
+    pub fn set_files(_owner: isize, paths: &[PathBuf], kind: Transfer) -> anyhow::Result<()> {
+        crate::ops::set_files(paths, kind);
+        Ok(())
+    }
+    pub fn has_files() -> bool { crate::ops::FILES.lock().is_some() }
+    pub fn can_paste() -> bool { has_files() }
+    pub fn get_files(_owner: isize) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>> {
+        // ours first (a cut stays a cut); otherwise what another file manager copied
+        if let Some(f) = crate::ops::FILES.lock().clone() {
+            return Ok(Some(f));
+        }
+        Ok(crate::ops::foreign_files())
+    }
     pub fn get_content(_owner: isize) -> anyhow::Result<Option<Content>> { Ok(None) }
     pub fn set_image(_owner: isize, _w: u32, _h: u32, _rgba: &[u8], _png: &[u8]) -> anyhow::Result<()> { Ok(()) }
 }
@@ -493,11 +506,15 @@ pub mod fastcopy {
     pub fn set_disk_overrides(_list: Vec<(String, DiskKind)>) {}
     pub fn kind_for(_p: &Path) -> DiskKind { DiskKind::Unknown }
     pub fn threads_for_kind(_kind: DiskKind, _cores: usize) -> usize { 1 }
-    pub fn copy(_sources: &[PathBuf], _dest_dir: &Path, _tracker: &Tracker, _threads: usize) -> Outcome {
-        Outcome::default()
+    pub fn copy(sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, _threads: usize) -> Outcome {
+        let before = tracker.results.lock().unwrap().len();
+        let ok = crate::ops::transfer(Transfer::Copy, sources, dest_dir, tracker).is_ok();
+        let undo = tracker.results.lock().unwrap()[before..].to_vec();
+        let failed = if ok { Vec::new() } else { tracker.failures.lock().unwrap().iter().filter_map(|(_, p)| p.clone().map(|p| (p, dest_dir.to_path_buf()))).collect() };
+        Outcome { undo, failed, whole: Vec::new() }
     }
-    pub fn transfer(_kind: Transfer, _sources: &[PathBuf], _dest_dir: &Path, _tracker: Arc<Tracker>) -> anyhow::Result<bool> {
-        anyhow::bail!("file transfer not implemented on Linux yet")
+    pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+        crate::ops::transfer(kind, sources, dest_dir, &tracker)
     }
 }
 
@@ -506,11 +523,11 @@ pub mod fastdelete {
     use std::sync::Arc;
     use crate::fileops::Tracker;
 
-    pub fn delete_permanent(_paths: &[PathBuf], _tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
-        anyhow::bail!("delete not implemented on Linux yet")
+    pub fn delete_permanent(paths: &[PathBuf], tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
+        crate::ops::delete_permanent(paths, &tracker)
     }
-    pub fn delete_without_shell(_paths: &[PathBuf], _tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
-        anyhow::bail!("delete not implemented on Linux yet")
+    pub fn delete_without_shell(paths: &[PathBuf], tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
+        crate::ops::delete_permanent(paths, &tracker)
     }
     pub fn remove_verified(_files: &[PathBuf], _dirs: &[PathBuf]) -> bool { false }
     pub fn threads_for(_paths: &[PathBuf]) -> usize { 1 }
@@ -523,7 +540,9 @@ pub mod fastrecycle {
 
     pub fn info_bytes(_size: u64, _deleted: u64, _original: &str) -> Vec<u8> { Vec::new() }
     pub fn bin_names(_item: &Path, _six: &str) -> (String, String) { (String::new(), String::new()) }
-    pub fn recycle(paths: &[PathBuf], _tracker: &Arc<Tracker>) -> Vec<PathBuf> { paths.to_vec() }
+    pub fn recycle(paths: &[PathBuf], tracker: &Arc<Tracker>) -> Vec<PathBuf> {
+        crate::ops::trash(paths, tracker).into_iter().map(|(p, _)| p).collect()
+    }
     pub fn bin_refuses_any(_paths: &[PathBuf]) -> bool { false }
 }
 
@@ -681,20 +700,34 @@ pub mod fileops {
     pub fn shell_copy(_sources: &[PathBuf], _dest_dir: &Path, _flags: u32) -> anyhow::Result<()> {
         anyhow::bail!("not implemented on Linux yet")
     }
-    pub fn transfer(_kind: Transfer, _sources: &[PathBuf], _dest_dir: &Path) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    fn quiet() -> Tracker { Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false))) }
+    pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path) -> anyhow::Result<bool> {
+        crate::ops::transfer(kind, sources, dest_dir, &quiet())
     }
-    pub fn transfer_tracked(_kind: Transfer, _sources: &[PathBuf], _dest_dir: &Path, _tracker: Arc<Tracker>) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    pub fn transfer_tracked(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+        crate::ops::transfer(kind, sources, dest_dir, &tracker)
     }
-    pub fn delete(_paths: &[PathBuf], _permanent: bool) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    pub fn delete(paths: &[PathBuf], permanent: bool) -> anyhow::Result<bool> {
+        crate::ops::delete_tracked(paths, permanent, &quiet())
     }
-    pub fn delete_tracked(_paths: &[PathBuf], _permanent: bool, _tracker: Arc<Tracker>) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    pub fn delete_tracked(paths: &[PathBuf], permanent: bool, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+        crate::ops::delete_tracked(paths, permanent, &tracker)
     }
-    pub fn rename(_path: &Path, _new_name: &str) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {
+        if new_name.is_empty() || new_name.contains('/') || new_name == "." || new_name == ".." {
+            anyhow::bail!("not a valid name: {new_name}");
+        }
+        let to = path.with_file_name(new_name);
+        if to == path {
+            return Ok(true);
+        }
+        // a change of case only (same name to the file system on a case-insensitive mount) is a plain rename
+        if to.as_os_str().to_string_lossy().to_lowercase() == path.as_os_str().to_string_lossy().to_lowercase() {
+            std::fs::rename(path, &to)?;
+        } else {
+            rename_no_replace(path, &to)?;
+        }
+        Ok(true)
     }
     pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         use std::ffi::CString;
@@ -951,17 +984,92 @@ pub mod handover {
     pub fn tracing() -> bool { false }
     pub fn trace(_step: &str) {}
 
-    pub struct Ack;
-    impl Ack {
-        pub fn done(self) -> bool { false }
-        pub fn refuse(self) -> bool { false }
+    // One running rustyfiles per user: a second launch hands its folder to the first through a Unix socket in
+    // $XDG_RUNTIME_DIR and ends (the Windows side does this with a named pipe). A line goes over, a line ("ok" or
+    // "no") comes back. Issue 2: without it every folder opened from another program was a new process.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+
+    static LISTENER: parking_lot::Mutex<Option<UnixListener>> = parking_lot::Mutex::new(None);
+
+    fn socket_path(app: &str) -> PathBuf {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        dir.join(format!("{app}-{}.sock", unsafe { libc::getuid() }))
     }
 
-    pub fn serve(_on_message: impl Fn(String, Ack) + Send + Sync + 'static) {}
-    pub fn serve_with(_app: &str, _gate: &'static Gate, _on_message: impl Fn(String, Ack) + Send + Sync + 'static) {}
-    pub fn acquire(_message: &str) -> Role { Role::Primary(InstanceGuard) }
-    pub fn send_followup(_message: &str) -> bool { false }
-    pub fn acquire_in(_app: &str, _message: &str, _lim: &Limits) -> Role { Role::Primary(InstanceGuard) }
+    pub struct Ack(Option<UnixStream>);
+    impl Ack {
+        fn answer(&mut self, word: &str) -> bool {
+            self.0.take().is_some_and(|mut s| s.write_all(word.as_bytes()).is_ok())
+        }
+        pub fn done(mut self) -> bool { self.answer("ok\n") }
+        pub fn refuse(mut self) -> bool { self.answer("no\n") }
+    }
+    impl Drop for Ack {
+        fn drop(&mut self) { let _ = self.answer("ok\n"); }
+    }
+
+    pub fn serve(on_message: impl Fn(String, Ack) + Send + Sync + 'static) { serve_with("rustyfiles", &GATE, on_message) }
+    pub fn serve_with(_app: &str, gate: &'static Gate, on_message: impl Fn(String, Ack) + Send + Sync + 'static) {
+        let Some(listener) = LISTENER.lock().take() else { return };
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(LIMITS.connect));
+                let mut line = String::new();
+                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let msg = line.trim_end_matches(['\r', '\n']).to_string();
+                let mut ack = Ack(Some(stream));
+                if !gate.admit() {
+                    ack.answer("no\n");
+                    continue;
+                }
+                on_message(msg, ack);
+            }
+        });
+    }
+
+    fn send(app: &str, message: &str, lim: &Limits) -> Option<bool> {
+        let mut s = UnixStream::connect(socket_path(app)).ok()?;
+        let _ = s.set_write_timeout(Some(lim.connect));
+        let _ = s.set_read_timeout(Some(lim.stall));
+        s.write_all(format!("{}\n", message.replace('\n', " ")).as_bytes()).ok()?;
+        let mut reply = String::new();
+        BufReader::new(&s).read_line(&mut reply).ok()?;
+        Some(reply.trim() == "ok")
+    }
+
+    /// Brings the running window forward: Wayland gives no program that right, Hyprland's own command does.
+    fn raise_running() {
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() && crate::ops::which("hyprctl").is_some() {
+            let _ = std::process::Command::new("hyprctl").args(["dispatch", "focuswindow", "class:com.rustyfiles.linux"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }
+    }
+
+    pub fn acquire(message: &str) -> Role { acquire_in("rustyfiles", message, &LIMITS) }
+    pub fn send_followup(message: &str) -> bool { send("rustyfiles", message, &LIMITS).unwrap_or(false) }
+    pub fn acquire_in(app: &str, message: &str, lim: &Limits) -> Role {
+        let path = socket_path(app);
+        match send(app, message, lim) {
+            Some(true) => {
+                std::thread::sleep(Duration::from_millis(150));
+                raise_running();
+                return Role::Forwarded;
+            }
+            // the running one is leaving or stalled: this one shows the folder itself (without the socket)
+            Some(false) => return Role::Primary(InstanceGuard),
+            None => {}
+        }
+        // nobody answered: a socket left by a crash is taken over
+        let _ = std::fs::remove_file(&path);
+        match UnixListener::bind(&path) {
+            Ok(l) => *LISTENER.lock() = Some(l),
+            Err(e) => log::warn!("single instance socket {}: {e}", path.display()),
+        }
+        Role::Primary(InstanceGuard)
+    }
 }
 
 pub mod hash {
@@ -1554,25 +1662,55 @@ pub mod recycle {
 
     pub struct ShellBin;
     impl crate::organize::Recycler for ShellBin {
-        fn can_recycle(&self, _path: &Path) -> bool { false }
-        fn recycle(&self, _paths: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
-            anyhow::bail!("trash not implemented on Linux yet")
+        fn can_recycle(&self, path: &Path) -> bool { !crate::ops::in_trash(path) }
+        fn recycle(&self, paths: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
+            let t = crate::fileops::Tracker::new(Box::new(|_, _, _| {}), Default::default());
+            let left = crate::ops::trash(paths, &t);
+            if let Some((p, e)) = left.first() {
+                anyhow::bail!("{}: {e}", p.display());
+            }
+            Ok(t.results.lock().unwrap().clone())
         }
     }
     impl rf_core::recycle_bin::BinBackend for ShellBin {
-        fn list_keys(&self) -> anyhow::Result<Vec<String>> { Ok(Vec::new()) }
-        fn delete_keys(&self, _keys: &[String]) -> anyhow::Result<()> { Ok(()) }
+        fn list_keys(&self) -> anyhow::Result<Vec<String>> { list_keys_only() }
+        fn delete_keys(&self, keys: &[String]) -> anyhow::Result<()> { delete_by_keys(keys) }
     }
 
     pub fn attribute_survey() -> anyhow::Result<(usize, usize, usize, usize, usize)> { Ok((0, 0, 0, 0, 0)) }
-    pub fn list_keys_only() -> anyhow::Result<Vec<String>> { Ok(Vec::new()) }
-    pub fn list() -> anyhow::Result<Vec<RecycleItem>> { Ok(Vec::new()) }
-    pub fn restore(_items: &[RecycleItem]) -> anyhow::Result<()> { Ok(()) }
-    pub fn restore_moved(_pairs: &[(PathBuf, PathBuf)], _cancel: &dyn Fn() -> bool) -> Restored { Restored::default() }
-    pub fn cut(_items: &[RecycleItem]) -> anyhow::Result<()> { Ok(()) }
-    pub fn in_bin(_path: &Path) -> bool { false }
-    pub fn delete_by_keys(_keys: &[String]) -> anyhow::Result<()> { Ok(()) }
-    pub fn empty(_confirm: bool) -> anyhow::Result<()> { Ok(()) }
+    // the home trash (freedesktop.org Trash spec, rf_core::freedesktop_trash); an item's key is its path inside `files/`
+    pub fn list_keys_only() -> anyhow::Result<Vec<String>> {
+        Ok(crate::ops::trash_list()?.into_iter().map(|i| i.trashed_path.to_string_lossy().into_owned()).collect())
+    }
+    pub fn list() -> anyhow::Result<Vec<RecycleItem>> {
+        Ok(crate::ops::trash_list()?
+            .into_iter()
+            .map(|i| RecycleItem {
+                name: i.original_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| i.name.clone()),
+                original_location: i.original_location(),
+                deleted_ms: i.deleted_ms,
+                size: i.size,
+                parsing_path: i.trashed_path.to_string_lossy().into_owned(),
+                is_dir: i.is_dir,
+            })
+            .collect())
+    }
+    pub fn restore(items: &[RecycleItem]) -> anyhow::Result<()> {
+        let keys: Vec<String> = items.iter().map(|i| i.parsing_path.clone()).collect();
+        crate::ops::trash_restore_paths(&keys)
+    }
+    pub fn restore_moved(pairs: &[(PathBuf, PathBuf)], cancel: &dyn Fn() -> bool) -> Restored {
+        let (done, gone, taken) = crate::ops::untrash_pairs(pairs, cancel);
+        Restored { done, gone, taken }
+    }
+    pub fn cut(items: &[RecycleItem]) -> anyhow::Result<()> {
+        let paths: Vec<PathBuf> = items.iter().map(|i| PathBuf::from(&i.parsing_path)).collect();
+        crate::ops::set_files(&paths, crate::fileops::Transfer::Move);
+        Ok(())
+    }
+    pub fn in_bin(path: &Path) -> bool { crate::ops::in_trash(path) }
+    pub fn delete_by_keys(keys: &[String]) -> anyhow::Result<()> { crate::ops::trash_delete_paths(keys) }
+    pub fn empty(_confirm: bool) -> anyhow::Result<()> { crate::ops::trash_empty() }
     pub fn info() -> anyhow::Result<(u64, u64)> { Ok((0, 0)) }
     pub fn drag_out(_owner: isize, _ui_thread: u32, _keys: &[String]) -> anyhow::Result<crate::dnd::DropEffect> {
         Ok(crate::dnd::DropEffect(0))
@@ -1673,16 +1811,12 @@ pub mod shell {
     pub fn records_recent(_path: &Path) -> bool { false }
     pub fn set_terminal(_program: &str, _profile: &str) {}
     pub fn is_windows_terminal(_program: &str) -> bool { false }
-    pub fn open(_path: &Path) -> anyhow::Result<()> { anyhow::bail!("open not implemented on Linux yet") }
-    pub fn open_with(_path: &Path) -> anyhow::Result<()> { anyhow::bail!("open_with not implemented on Linux yet") }
-    pub fn open_with_dialog(_owner: isize, _path: &Path) -> anyhow::Result<()> {
-        anyhow::bail!("open_with_dialog not implemented on Linux yet")
-    }
+    pub fn open(path: &Path) -> anyhow::Result<()> { crate::ops::open(path) }
+    pub fn open_with(path: &Path) -> anyhow::Result<()> { crate::ops::open(path) }
+    pub fn open_with_dialog(_owner: isize, path: &Path) -> anyhow::Result<()> { crate::ops::open(path) }
     pub fn properties(_path: &Path) -> anyhow::Result<()> { Ok(()) }
-    pub fn run_program(_program: &Path, _args: &str, _dir: Option<&Path>) -> anyhow::Result<()> {
-        anyhow::bail!("run_program not implemented on Linux yet")
-    }
-    pub fn open_terminal(_dir: &Path) -> anyhow::Result<()> { anyhow::bail!("open_terminal not implemented on Linux yet") }
+    pub fn run_program(program: &Path, args: &str, dir: Option<&Path>) -> anyhow::Result<()> { crate::ops::run_program(program, args, dir) }
+    pub fn open_terminal(dir: &Path) -> anyhow::Result<()> { crate::ops::open_terminal(dir) }
     pub fn open_terminal_admin(_dir: &Path) -> anyhow::Result<()> {
         anyhow::bail!("open_terminal_admin not implemented on Linux yet")
     }

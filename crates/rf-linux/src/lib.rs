@@ -7,6 +7,7 @@
 #![cfg(target_os = "linux")]
 
 pub mod platform;
+pub mod ops;
 mod stubs;
 
 pub use platform::*;
@@ -93,10 +94,11 @@ mod tests {
     }
 
     #[test]
-    fn default_fm_is_noop_stub() {
-        assert!(!default_fm::is_enabled(""));
-        assert!(default_fm::enable("rustyfiles", "").is_err());
-        assert!(default_fm::take_over_folders("rustyfiles", "").is_err());
-        assert!(default_fm::disable("").is_ok());
+    fn default_fm_off_removes_only_our_line() {
+        let list = "[Default Applications]\ninode/directory=com.rustyfiles.linux.desktop\ntext/plain=nvim.desktop\n";
+        assert_eq!(default_fm::without_us(list), "[Default Applications]\ntext/plain=nvim.desktop\n");
+        let other = "[Default Applications]\ninode/directory=thunar.desktop\n";
+        assert_eq!(default_fm::without_us(other), other);
+        assert!(default_fm::entry_text("/usr/bin/rustyfiles").contains("MimeType=inode/directory;"));
     }
 }
