@@ -898,17 +898,25 @@ pub mod fileops {
     pub fn new_folder_in_shell(_parsing: &str, _name: &str) -> anyhow::Result<bool> {
         anyhow::bail!("shell folders are not implemented on Linux yet")
     }
+    /// "New > Text document": always a .txt, as on Windows (issue 2: the name came without one, so the file had no extension and
+    /// no program would open it).
     pub fn new_text_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
-        let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-        let p = unique_name(dir, stem, ext);
-        std::fs::write(&p, b"")?;
+        let p = unique_name(dir, name, "txt");
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&p)?;
         Ok(p)
     }
 }
 
 pub mod foldersize {
+    // Folder sizes on Linux (issue 2: every folder said 0 bytes, in Properties and in "Calculate size"; the module was a stub).
+    // The walk stays on the folder's own file system, as `du -x` does: "/" must not count /proc (its kcore alone says 128 TB) or
+    // a second disk mounted below it.
+    use std::collections::HashMap;
+    use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, OnceLock};
+    use std::time::{Duration, Instant, SystemTime};
 
     pub use crate::hash::Cancelled;
     pub const PERSIST_LIMIT: usize = 20_000;
@@ -928,45 +936,142 @@ pub mod foldersize {
         Done(FolderSize),
     }
 
+    /// The walk itself; `seen` gets the running totals about every 100 ms.
+    fn walk(dir: &Path, cancel: &dyn Fn() -> bool, seen: &mut dyn FnMut(&FolderSize)) -> anyhow::Result<FolderSize> {
+        let root = std::fs::metadata(dir)?;
+        let dev = root.dev();
+        let mut total = FolderSize { allocated: Some(0), ..Default::default() };
+        let mut stack = vec![dir.to_path_buf()];
+        let mut last = Instant::now();
+        // a file with several hard links is counted once (a Steam library or a backup made of links is not doubled)
+        let mut linked: std::collections::HashSet<(u64, u64)> = Default::default();
+        while let Some(d) = stack.pop() {
+            if cancel() {
+                return Err(Cancelled.into());
+            }
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let Ok(m) = e.metadata() else { continue };
+                if m.is_dir() {
+                    if m.dev() == dev {
+                        total.dirs += 1;
+                        stack.push(e.path());
+                    }
+                    continue;
+                }
+                if m.nlink() > 1 && !linked.insert((m.dev(), m.ino())) {
+                    continue;
+                }
+                total.files += 1;
+                total.bytes += m.len();
+                total.allocated = total.allocated.map(|a| a + m.blocks() * 512);
+            }
+            if last.elapsed() >= Duration::from_millis(100) {
+                last = Instant::now();
+                seen(&total);
+            }
+        }
+        Ok(total)
+    }
+
+    pub fn folder_size(dir: &Path, cancel: &dyn Fn() -> bool, on_progress: &mut dyn FnMut(&FolderSize)) -> anyhow::Result<FolderSize> {
+        walk(dir, cancel, on_progress)
+    }
+
+    struct Slot {
+        bytes: AtomicU64,
+        done: parking_lot::Mutex<Option<FolderSize>>,
+    }
+
     pub struct SizeBatch {
-        count: usize,
+        slots: Vec<Arc<Slot>>,
+        left: Arc<AtomicU64>,
+        cancelled: Arc<AtomicBool>,
     }
 
     impl SizeBatch {
-        pub fn start(dirs: Vec<PathBuf>) -> Arc<Self> { Arc::new(Self { count: dirs.len() }) }
-        pub fn len(&self) -> usize { self.count }
-        pub fn is_empty(&self) -> bool { self.count == 0 }
-        pub fn state(&self, _i: usize) -> SizeState { SizeState::Done(FolderSize::default()) }
-        pub fn totals(&self, _i: usize) -> FolderSize { FolderSize::default() }
-        pub fn finished(&self) -> bool { true }
-        pub fn cancel(&self) {}
+        /// Starts at once (two walkers; nothing touches the disk on the calling thread).
+        pub fn start(dirs: Vec<PathBuf>) -> Arc<Self> {
+            let slots: Vec<Arc<Slot>> = dirs.iter().map(|_| Arc::new(Slot { bytes: AtomicU64::new(0), done: parking_lot::Mutex::new(None) })).collect();
+            let left = Arc::new(AtomicU64::new(dirs.len() as u64));
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let queue = Arc::new(parking_lot::Mutex::new(dirs.into_iter().zip(slots.iter().cloned()).collect::<Vec<_>>()));
+            for _ in 0..2 {
+                let (queue, left, cancelled) = (queue.clone(), left.clone(), cancelled.clone());
+                let _ = std::thread::Builder::new().name("rf-dirsize".into()).spawn(move || {
+                    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+                    loop {
+                        let Some((dir, slot)) = queue.lock().pop() else { return };
+                        let size = shared_cache().get(&dir).map(Ok).unwrap_or_else(|| {
+                            let r = walk(&dir, &|| cancelled.load(Ordering::Relaxed), &mut |f| slot.bytes.store(f.bytes, Ordering::Relaxed));
+                            if let Ok(s) = &r {
+                                shared_cache().insert(&dir, *s);
+                            }
+                            r
+                        });
+                        *slot.done.lock() = Some(size.unwrap_or_default());
+                        left.fetch_sub(1, Ordering::Relaxed);
+                    }
+                });
+            }
+            Arc::new(Self { slots, left, cancelled })
+        }
+        pub fn len(&self) -> usize { self.slots.len() }
+        pub fn is_empty(&self) -> bool { self.slots.is_empty() }
+        pub fn state(&self, i: usize) -> SizeState {
+            match self.slots.get(i) {
+                Some(s) => match *s.done.lock() {
+                    Some(f) => SizeState::Done(f),
+                    None => SizeState::Partial(s.bytes.load(Ordering::Relaxed)),
+                },
+                None => SizeState::Done(FolderSize::default()),
+            }
+        }
+        pub fn totals(&self, i: usize) -> FolderSize {
+            self.slots.get(i).map(|s| s.done.lock().unwrap_or(FolderSize { bytes: s.bytes.load(Ordering::Relaxed), ..Default::default() })).unwrap_or_default()
+        }
+        pub fn finished(&self) -> bool { self.left.load(Ordering::Relaxed) == 0 }
+        pub fn cancel(&self) { self.cancelled.store(true, Ordering::Relaxed); }
     }
 
-    pub fn folder_size(
-        _dir: &Path,
-        _cancel: &dyn Fn() -> bool,
-        _on_progress: &mut dyn FnMut(&FolderSize),
-    ) -> anyhow::Result<FolderSize> {
-        Ok(FolderSize::default())
+    /// Sizes measured in this run, checked against the folder's last-write time (kept in memory only).
+    pub struct FolderSizeCache {
+        map: parking_lot::Mutex<HashMap<PathBuf, (FolderSize, Option<SystemTime>)>>,
+        capacity: usize,
     }
 
-    pub struct FolderSizeCache;
+    fn mtime(dir: &Path) -> Option<SystemTime> { std::fs::metadata(dir).and_then(|m| m.modified()).ok() }
 
     impl FolderSizeCache {
-        pub fn new(_capacity: usize) -> Self { Self }
-        pub fn get(&self, _dir: &Path) -> Option<FolderSize> { None }
+        pub fn new(capacity: usize) -> Self { Self { map: Default::default(), capacity: capacity.max(16) } }
+        pub fn get(&self, dir: &Path) -> Option<FolderSize> {
+            let (size, at) = *self.map.lock().get(dir)?;
+            (at == mtime(dir)).then_some(size)
+        }
         pub fn provisional(&self, _dir: &Path) -> Option<FolderSize> { None }
-        pub fn insert(&self, _dir: &Path, _size: FolderSize) {}
-        pub fn invalidate(&self, _dir: &Path) {}
-        pub fn invalidate_up(&self, _dir: &Path) {}
-        pub fn clear(&self) {}
-        pub fn get_or_compute(
-            &self,
-            _dir: &Path,
-            _cancel: &dyn Fn() -> bool,
-            _on_progress: &mut dyn FnMut(&FolderSize),
-        ) -> anyhow::Result<FolderSize> {
-            Ok(FolderSize::default())
+        pub fn insert(&self, dir: &Path, size: FolderSize) {
+            let mut m = self.map.lock();
+            if m.len() >= self.capacity {
+                m.clear();
+            }
+            m.insert(dir.to_path_buf(), (size, mtime(dir)));
+        }
+        pub fn invalidate(&self, dir: &Path) { self.map.lock().retain(|k, _| !k.starts_with(dir)); }
+        pub fn invalidate_up(&self, dir: &Path) {
+            self.invalidate(dir);
+            let mut m = self.map.lock();
+            for a in dir.ancestors().skip(1) {
+                m.remove(a);
+            }
+        }
+        pub fn clear(&self) { self.map.lock().clear(); }
+        pub fn get_or_compute(&self, dir: &Path, cancel: &dyn Fn() -> bool, on_progress: &mut dyn FnMut(&FolderSize)) -> anyhow::Result<FolderSize> {
+            if let Some(s) = self.get(dir) {
+                return Ok(s);
+            }
+            let s = walk(dir, cancel, on_progress)?;
+            self.insert(dir, s);
+            Ok(s)
         }
         pub fn save_to(&self, _path: &Path, _limit: usize) -> std::io::Result<()> { Ok(()) }
         pub fn load_from(&self, _path: &Path) -> usize { 0 }
@@ -975,7 +1080,27 @@ pub mod foldersize {
 
     pub fn shared_cache() -> &'static FolderSizeCache {
         static CACHE: OnceLock<FolderSizeCache> = OnceLock::new();
-        CACHE.get_or_init(|| FolderSizeCache)
+        CACHE.get_or_init(|| FolderSizeCache::new(20_000))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_folder_counts_its_files_and_subfolders() {
+            let d = std::env::temp_dir().join(format!("rf-dirsize-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(d.join("a/b")).unwrap();
+            std::fs::write(d.join("x"), vec![0u8; 1000]).unwrap();
+            std::fs::write(d.join("a/b/y"), vec![0u8; 24]).unwrap();
+            let s = folder_size(&d, &|| false, &mut |_| {}).unwrap();
+            assert_eq!((s.bytes, s.files, s.dirs), (1024, 2, 2));
+            let b = SizeBatch::start(vec![d.clone()]);
+            while !b.finished() { std::thread::sleep(Duration::from_millis(10)); }
+            assert_eq!(b.state(0), SizeState::Done(s));
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 }
 
