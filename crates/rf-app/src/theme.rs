@@ -81,6 +81,8 @@ fn reread_system_accent() -> bool {
 pub fn follow_system_accent(cx: &mut App) {
     use futures::StreamExt as _;
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+    #[cfg(target_os = "linux")]
+    let wal_tx = tx.clone();
     let watch = rf_win::desktop::regnotify::watch_keys_with(
         &[r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"],
         false,
@@ -88,11 +90,24 @@ pub fn follow_system_accent(cx: &mut App) {
             let _ = tx.unbounded_send(());
         }),
     );
+    // Linux: pywal writes the theme's colours to ~/.cache/wal when the wallpaper changes; the folders and the accent follow it at once
+    #[cfg(target_os = "linux")]
+    let wal = {
+        let tx = wal_tx;
+        std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(".cache/wal"))
+            .filter(|d| d.is_dir())
+            .and_then(|d| rf_win::watch::watch_dir(&d, std::time::Duration::from_millis(300), move || {
+                let _ = tx.unbounded_send(());
+            }).ok())
+    };
     cx.spawn(async move |cx| {
         let _watch = watch;
+        #[cfg(target_os = "linux")]
+        let _wal = wal;
         while rx.next().await.is_some() {
-            // (Windows writes several values in a row: one look after they settle)
-            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            // (Windows writes several values in a row: one look after they settle; Linux keeps the desktop's colour for 3 s)
+            cx.background_executor().timer(std::time::Duration::from_millis(if cfg!(target_os = "linux") { 3100 } else { 150 })).await;
             while rx.try_recv().is_ok() {}
             if reread_system_accent() {
                 log::info!("theme: Windows' accent colour changed");
@@ -437,6 +452,14 @@ pub fn kind_color(cat: crate::icons::Category, dark: bool) -> Hsla {
         Text => 0x7D8FB3,
         Other => 0x8E8E93,
     };
+    // Linux: folders wear the desktop's accent (the pywal / KDE / GNOME colour, or the one chosen in Settings), so they change with
+    // the theme instead of staying Windows' yellow (issue 2)
+    #[cfg(target_os = "linux")]
+    if matches!(cat, Folder) {
+        if let Some(a) = system_accent() {
+            return hex(if dark { a.light2() } else { a.dark1() });
+        }
+    }
     let mut h = hex(c);
     if !dark && matches!(cat, Folder) {
         h.l *= 0.92;
