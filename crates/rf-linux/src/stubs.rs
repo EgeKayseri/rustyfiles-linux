@@ -297,6 +297,15 @@ pub mod desktop {
             RegWatch
         }
     }
+    pub mod shared_delete {
+        pub const ARG: &str = "--delete-shared-desktop";
+        pub fn helper_main(_args: &[String]) -> i32 { 0 }
+    }
+}
+
+pub mod desktop_colour {
+    use std::path::Path;
+    pub fn give_back(_dir: &Path) -> bool { false }
 }
 
 pub mod dialog_reg {
@@ -369,6 +378,17 @@ pub mod dock {
         use std::cmp::Ordering;
         pub fn compare(a: &str, b: &str, _turkish: bool) -> Ordering {
             a.to_lowercase().cmp(&b.to_lowercase())
+        }
+
+    }
+
+    pub mod thin {
+        pub const INTENT_SLACK: f32 = 5.0;
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub struct Intent;
+        impl Intent {
+            pub fn inside(&mut self, _now: u64, _x: i32, _y: i32, _slack: i32) -> bool { false }
+            pub fn outside(&mut self) {}
         }
     }
 
@@ -1075,7 +1095,17 @@ pub mod shellfolder {
     pub fn last_segment(parsing: &str) -> &str { parsing.rsplit('/').next().unwrap_or(parsing) }
 }
 
-pub mod shellhost {}
+pub mod shellhost {
+    pub mod mode {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum ShellMode { Beside, Shell }
+        pub fn detect() -> ShellMode { ShellMode::Beside }
+    }
+    pub mod ready {
+        pub const VAR: &str = "RUSTYFILES_SHELL_READY_EVENT";
+    }
+    pub use mode::ShellMode;
+}
 
 pub mod shortcut {
     use std::path::{Path, PathBuf};

@@ -118,6 +118,7 @@ pub mod dock {
     pub fn run(_rx: Option<futures::channel::mpsc::UnboundedReceiver<String>>, cx: &mut gpui_kit::App) {
         cx.quit();
     }
+    pub fn restart_requested() -> bool { false }
 }
 
 pub mod shell {
@@ -159,6 +160,12 @@ pub mod shell {
         pub fn log_exit(_why: Exit, _detail: &str) {}
         pub fn on_panic(_info: &std::panic::PanicHookInfo<'_>) {}
         pub fn after_run() {}
+    }
+    pub mod timing {
+        pub fn mark(_step: &str) {}
+    }
+    pub mod lost_guard {
+        pub fn restart_if_lost() {}
     }
     pub fn is_host_arg(_arg: Option<&str>) -> bool { false }
     pub fn note_host_start(_args: &[String]) {}
@@ -382,8 +389,10 @@ pub mod admin_helper {
     pub const OFFERED: bool = false;
     pub static ON: AtomicBool = AtomicBool::new(false);
     pub static WOULD_HELP: AtomicBool = AtomicBool::new(false);
+    pub static OUTDATED: AtomicBool = AtomicBool::new(false);
 
     pub fn refresh_state() {}
+    pub fn check_version() {}
     pub fn note() -> Option<SharedString> { None }
     pub fn busy() -> bool { false }
     pub fn fast_tree(_root: &Path, _cancel: &AtomicBool, _progress: &rf_win::diskusage::Progress) -> Option<rf_win::diskusage::DiskTree> {

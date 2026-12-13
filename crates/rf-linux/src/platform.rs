@@ -1709,6 +1709,7 @@ pub mod single_instance {
     pub fn serve(_on_message: impl Fn(String) + Send + Sync + 'static) {}
     pub fn serve_app(_app: &str, _on_message: impl Fn(String) + Send + Sync + 'static) {}
     pub fn runs_elevated_elsewhere(_app: &str) -> bool { false }
+    pub fn elevated_copy_runs() -> bool { false }
     pub fn notice(_title: &str, _text: &str) {}
 }
 
@@ -1756,11 +1757,12 @@ pub mod thumbs {
         pub kind: Kind,
         pub urgent: bool,
         pub fit: Option<u32>,
+        pub keep_icon: bool,
     }
 
     impl Request {
         pub fn new(key: u64, path: PathBuf, size: u32, kind: Kind) -> Self {
-            Self { key, path, size, kind, urgent: false, fit: None }
+            Self { key, path, size, kind, urgent: false, fit: None, keep_icon: false }
         }
     }
 
@@ -1776,6 +1778,7 @@ pub mod thumbs {
     pub struct ThumbPool;
     impl ThumbPool {
         pub fn new(_workers: usize, _on_done: impl Fn(Response) + Send + Sync + 'static) -> Self { Self }
+        pub fn with_priority(_workers: usize, _foreground: bool, _on_done: impl Fn(Response) + Send + Sync + 'static) -> Self { Self }
         pub fn request(&self, _req: Request) {}
         pub fn clear(&self) {}
     }
