@@ -177,6 +177,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Ağ Sürücüsü", "Network Drive"),
     ("DVD Sürücü", "DVD Drive"),
     ("Yerel Disk", "Local Disk"),
+    ("Sistem diski", "System disk"),
     ("Hazırlanıyor…", "Preparing…"),
     ("Önizleme için bir öğe seçin", "Select an item to preview"),
     ("dosya", "files"),

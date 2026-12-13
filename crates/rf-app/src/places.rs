@@ -81,6 +81,11 @@ mod pin_label_tests {
 }
 
 pub fn drive_name(d: &Drive) -> String {
+    // Linux has no drive letters to show (the app's letters are only its own keys there, issue 2); the root is the system disk
+    #[cfg(target_os = "linux")]
+    if d.label.is_empty() {
+        return if d.root == std::path::Path::new("/") { crate::t!("Sistem diski").to_string() } else { d.root.display().to_string() };
+    }
     if d.label.is_empty() {
         let kind = match d.kind {
             DriveKind::Removable => crate::t!("USB Sürücü"),

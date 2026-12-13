@@ -988,6 +988,17 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         return true;
     }
     crate::shell::desktop::open::mark("main: the line to open a place arrived");
+    // Linux: a launch without a folder (Super+E, the app menu) brings the running window forward. On Windows it adds a Home tab,
+    // as Win+E does; here, with the restored session, every press left one more Home tab behind (issue 2).
+    #[cfg(target_os = "linux")]
+    if msg.trim().is_empty() {
+        let open = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+        for (handle, ws) in open.into_iter().rev() {
+            if ws.upgrade().is_some_and(|ws| ws.read(cx).picker.is_none()) && handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
+                return true;
+            }
+        }
+    }
     let (msg, ours) = match msg.strip_prefix(SELECT_TAB_PREFIX) {
         Some(file) => (format!("{SELECT_PREFIX}{file}"), true),
         None => (msg, false),
