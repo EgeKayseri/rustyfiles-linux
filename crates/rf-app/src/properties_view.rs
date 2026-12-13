@@ -1271,7 +1271,7 @@ impl PropsView {
             ));
         }
         out.push(
-            link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (önceki sürümler ve diğerleri)…"))
+            link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (önceki sürümler ve diğerleri)…")).when(cfg!(target_os = "linux"), |d| d.hidden())
                 .when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
                 .into_any_element(),
         );
@@ -1400,6 +1400,10 @@ impl PropsView {
                 div().text_xs().text_color(p.text_secondary).child(format!("{} {}", t!("Dolu:"), crate::i18n::pct(frac * 100.0))).into_any_element(),
             ],
         ));
+        // (Disk Cleanup and Windows' own properties are Windows programs)
+        if cfg!(target_os = "linux") {
+            return out;
+        }
         if d.kind != DriveKind::Network && d.kind != DriveKind::Optical {
             let letter = d.letter;
             out.push(
@@ -1745,7 +1749,7 @@ impl PropsView {
     }
 
     fn win_props_link(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
+        link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).when(self.in_archive() || cfg!(target_os = "linux"), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
     }
 
     fn render_details(&self, p: &Palette) -> Vec<AnyElement> {
@@ -1974,6 +1978,12 @@ fn load_one(p: &Path) -> Loaded {
     if is_dir && is_root(p) {
         let letter = p.to_string_lossy().chars().next().unwrap_or('C').to_ascii_uppercase();
         l.drive = rf_win::drives::list_drives().into_iter().find(|d| d.letter.to_ascii_uppercase() == letter);
+    }
+    // Linux: a drive is the folder it is mounted on ("/", /mnt/data), with no letter in its path; the system disk's properties showed
+    // it as an empty folder of 0 bytes (issue 2)
+    #[cfg(target_os = "linux")]
+    if is_dir && l.drive.is_none() {
+        l.drive = rf_win::drives::list_drives().into_iter().find(|d| !d.no_media && d.root == p);
     }
     if is_dir {
         l.share = rf_win::fileinfo::share_of(p);
