@@ -7586,15 +7586,20 @@ version = "1.2.1"
 dependencies = [
  "anyhow",
  "chrono",
+ "crc32fast",
  "dirs 6.0.0",
  "image",
  "libc",
  "log",
+ "md-5",
  "parking_lot",
+ "png 0.18.1",
  "rf-convert",
  "rf-core",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
 ]
 
 [[package]]

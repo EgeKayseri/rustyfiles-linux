@@ -8,6 +8,9 @@
 
 pub mod platform;
 pub mod ops;
+pub mod devices;
+pub mod inotify;
+pub mod pictures;
 mod stubs;
 
 pub use platform::*;
