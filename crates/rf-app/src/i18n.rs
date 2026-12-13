@@ -352,6 +352,10 @@ fn lookup(key: &str) -> Option<&'static str> {
 
 /// Translates a Turkish literal. Missing entries fall back to English, then to the Turkish text.
 pub fn t(tr: &'static str) -> &'static str {
+    platform_words(t_any(tr))
+}
+
+fn t_any(tr: &'static str) -> &'static str {
     if is_tr() {
         return tr;
     }
@@ -364,15 +368,65 @@ pub fn t(tr: &'static str) -> &'static str {
     }
 }
 
+/// The words of the system the program runs on (issue 2): the texts are written for Windows, and on Linux "Geri Dönüşüm Kutusu"
+/// is the Trash, Win+E is Super+E, "start with Windows" is "start at login". Done on the shown text (Turkish, English, and the
+/// other languages fall back to these two for a changed word), each changed text made once and kept.
+#[cfg(target_os = "linux")]
+pub fn platform_words(s: &'static str) -> &'static str {
+    const SWAPS: &[(&str, &str)] = &[
+        ("Geri Dönüşüm Kutusu", "Çöp Kutusu"),
+        ("Geri dönüşüm kutusu", "Çöp kutusu"),
+        ("geri dönüşüm kutusu", "çöp kutusu"),
+        ("Recycle Bin", "Trash"),
+        ("recycle bin", "trash"),
+        ("Windows ile başlatma", "oturum açılınca başlatma"),
+        ("Windows ile başlat", "Oturum açılınca başlat"),
+        ("Windows açılınca", "Oturum açılınca"),
+        ("Start with Windows", "Start at login"),
+        ("start with Windows", "start at login"),
+        ("Win+E", "Super+E"),
+        ("Windows Gezgini", "dosya yöneticisi"),
+        ("Dosya Gezgini'nin", "dosya yöneticisinin"),
+        ("Dosya Gezgini", "dosya yöneticisi"),
+        ("File Explorer's", "the file manager's"),
+        ("File Explorer", "the file manager"),
+        ("Windows'un", "sistemin"),
+        ("Windows'ta", "sistemde"),
+        ("Windows'a", "sisteme"),
+    ];
+    if !SWAPS.iter().any(|(a, _)| s.contains(a)) {
+        return s;
+    }
+    static MADE: std::sync::Mutex<Option<std::collections::HashMap<usize, &'static str>>> = std::sync::Mutex::new(None);
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = made.get_or_insert_with(Default::default);
+    if let Some(done) = map.get(&(s.as_ptr() as usize)) {
+        return done;
+    }
+    let mut out = s.to_string();
+    for (from, to) in SWAPS {
+        out = out.replace(from, to);
+    }
+    let out: &'static str = Box::leak(out.into_boxed_str());
+    map.insert(s.as_ptr() as usize, out);
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+#[inline]
+pub fn platform_words(s: &'static str) -> &'static str {
+    s
+}
+
 /// [`t`] for a tooltip with its key at the end ("Geri al  (Ctrl+Z)"): a language that has no entry for the whole text gets the
 /// words translated on their own and the key as it is, instead of the Turkish text (issue 415: Undo and Redo's buttons said
 /// "Geri al" in Polish).
 pub fn t_tip(tr: &'static str) -> String {
     if is_tr() {
-        return tr.to_string();
+        return platform_words(tr).to_string();
     }
     if let Some(s) = lookup(tr) {
-        return s.to_string();
+        return platform_words(s).to_string();
     }
     match tr.split_once("  (") {
         Some((words, key)) => format!("{}  ({key}", t(words)),

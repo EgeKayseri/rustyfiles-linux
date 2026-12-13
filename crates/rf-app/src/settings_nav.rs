@@ -183,7 +183,17 @@ pub fn cat_of(sub: Sub) -> Cat {
 
 /// A category's sub-pages that are ready, in order.
 pub fn subs(cat: Cat) -> Vec<&'static SubInfo> {
-    SUBS.iter().filter(|i| i.cat == cat && i.ready).collect()
+    SUBS.iter().filter(|i| i.cat == cat && i.ready && on_this_system(i.sub)).collect()
+}
+
+/// Whether a sub-page means anything here. On Linux the Dock and the desktop (they replace Windows' taskbar and desktop), the
+/// Windows shell integration (registry, Open/Save dialog DLL), the administrator helper (UAC) and the speed test against Explorer
+/// have no counterpart; their pages are not listed (issue 2). A category left without pages goes from the list as well.
+pub fn on_this_system(sub: Sub) -> bool {
+    if cfg!(target_os = "linux") {
+        return !matches!(sub, Sub::DockGeneral | Sub::DockLeft | Sub::DockMiddle | Sub::DockRight | Sub::Desktop | Sub::Integration | Sub::Admin | Sub::Speed);
+    }
+    true
 }
 
 /// Where Settings stands: a category, and in it a sub-page or (`None`) the category's list of cards.

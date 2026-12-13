@@ -74,6 +74,11 @@ fn settled(t: Tip, s: &Settings, f: &Facts) -> bool {
 
 /// The tip the strip shows now, if any.
 pub fn due(s: &Settings, f: &Facts) -> Option<Tip> {
+    // Linux: Explorer, Windows' default apps page, the administrator helper and the Dock are not there to suggest (issue 2)
+    due_any(s, f).filter(|t| !(cfg!(target_os = "linux") && matches!(t, Tip::CatchExplorer | Tip::Archives | Tip::Admin | Tip::Dock)))
+}
+
+fn due_any(s: &Settings, f: &Facts) -> Option<Tip> {
     if s.tips_off || f.busy || f.other_strip || s.first_start_ms == 0 {
         return None;
     }
