@@ -254,6 +254,10 @@ fn host_g(cx: &mut App) -> &mut HoverTipHost {
 }
 
 pub fn hover(anchor: Option<(ItemTipKey, ItemTipData)>, cx: &mut App) {
+    // (Linux: the card is a window of its own, which a Wayland compositor places where it wants, tiled beside the app: issue 2)
+    if cfg!(target_os = "linux") {
+        return;
+    }
     let input = match anchor {
         Some((key, data)) => {
             host_g(cx).anchor = Some((key.clone(), data));

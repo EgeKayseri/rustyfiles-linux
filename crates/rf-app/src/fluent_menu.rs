@@ -392,7 +392,7 @@ fn show_ex(
 
     // Acrylic popups (Windows 11); RF_INWINDOW_MENU=1 or a failure falls back to drawing the
     // menu inside the window.
-    if std::env::var_os("RF_INWINDOW_MENU").is_none() {
+    if !in_window_menus() {
         let anchor = window.bounds().origin + pos;
         let area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
         let display = crate::theme::popup_display(window, cx);
@@ -419,6 +419,12 @@ fn show_ex(
     window.focus(&view.read(cx).focus.clone(), cx);
     window.refresh();
     view
+}
+
+/// Menus drawn inside the window instead of in popup windows of their own: RF_INWINDOW_MENU=1, and always on Linux, where a
+/// Wayland program cannot place a window of its own and the compositor tiled every menu as a window beside the app (issue 2).
+pub fn in_window_menus() -> bool {
+    cfg!(target_os = "linux") || std::env::var_os("RF_INWINDOW_MENU").is_some()
 }
 
 /// Whether any menu is open (toolbar buttons hide their tooltips meanwhile).
