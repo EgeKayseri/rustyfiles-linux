@@ -62,6 +62,8 @@ windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rf-linux.workspace = true
+# addons.rs and installer.rs ask ureq for RootCerts::PlatformVerifier; without this feature ureq panics on the first HTTPS request
+ureq = { version = "3.5", features = ["platform-verifier"] }
 
 [dev-dependencies]
 png = "0.18"
